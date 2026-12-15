@@ -23,7 +23,7 @@ Android 12（API 31）及以上，Jetpack Compose + Room 实现，单个 APK 约
 
 ## 安装
 
-到 [Releases](../../releases) 下载最新的 `续航记录仪-vX.Y.apk` 直接安装。升级覆盖安装不会丢数据（Room 数据库在应用私有目录，卸载才会清空）。
+到 [Releases](../../releases) 下载最新的 `battery-tracker-vX.Y.apk` 直接安装。升级覆盖安装不会丢数据（Room 数据库在应用私有目录，卸载才会清空）。
 
 首次打开建议做两件事：
 
