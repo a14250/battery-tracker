@@ -1,0 +1,29 @@
+# Gradle
+.gradle/
+build/
+!gradle/wrapper/gradle-wrapper.jar
+
+# Android Studio / IntelliJ
+.idea/
+*.iml
+local.properties
+captures/
+
+# 签名与密钥（绝不入库）
+*.jks
+*.keystore
+keystore/
+
+# 构建产物
+*.apk
+*.aab
+*.ap_
+*.dex
+output-metadata.json
+baseline-profiles/
+
+# 系统与日志
+.DS_Store
+Thumbs.db
+crash.txt
+*.log
