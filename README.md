@@ -1,8 +1,8 @@
 # 续航记录仪 · Battery Tracker
 
-一个只看自己手机的充电与续航记录工具：插上电源就开始记，拔掉就出一份完整账单——这次充了多少毫安时、峰值功率多少、花了多久、电池温度怎么走。数据全部留在本机，没有账号、没有统计 SDK、没有联网上报。
+一个小米手机专用的充电与续航记录工具：插上电源就开始记，拔掉就出一份完整账单——这次充了多少毫安时、峰值功率多少、花了多久、电池温度怎么走。数据全部留在本机，没有账号、没有统计 SDK、没有联网上报。
 
-Android 12（API 31）及以上，Jetpack Compose + Room 实现，单个 APK 约 17 MB。
+面向小米手机（HyperOS / MIUI），实测机型小米 17 Pro Max。Jetpack Compose + Room 实现，单个 APK 约 17 MB。
 
 ## 功能
 
@@ -17,9 +17,10 @@ Android 12（API 31）及以上，Jetpack Compose + Room 实现，单个 APK 约
 
 | 项目 | 要求 |
 | --- | --- |
-| Android | 12（API 31）及以上 |
+| 设备 | 小米手机（HyperOS / MIUI） |
+| 系统版本 | 12（API 31）及以上 |
 | 架构 | arm64-v8a / armeabi-v7a / x86_64（无 native 代码，纯 Kotlin） |
-| 推荐环境 | 小米 HyperOS、原生 AOSP；其他厂商 ROM 可能不回报 `CURRENT_NOW` |
+| 实测机型 | 小米 17 Pro Max |
 
 ## 安装
 
@@ -91,7 +92,7 @@ app/src/main/java/com/battery/tracker/
 ## 已知限制
 
 - MIUI / HyperOS 未加入白名单时，锁屏会冻结服务，表现为曲线断档（不补点、不编数）。
-- 部分机型（如真我 GT6 等）不回报 `CURRENT_NOW`，功率只能由电压 × 电流推算，缺一即不可得。
+- 非小米机型不做适配承诺：部分手机（如真我 GT6）不回报 `CURRENT_NOW`，功率只能由电压 × 电流推算，缺一即不可得。
 - 采样为每秒一拍、只记当时读数，不回头补采；极窄的功率尖峰仍可能落在两拍之间。
 
 ## 更新日志
