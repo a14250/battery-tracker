@@ -30,7 +30,9 @@ data class DeviceBattery(
     /** 系统实时功耗（W）：正数为充电功率，负数为放电功率（耗电），null 表示读不到 */
     val watts: Double? = null,
     /** 充电电流（A，绝对值），null 表示设备不提供 */
-    val currentA: Double? = null
+    val currentA: Double? = null,
+    /** 电量计累计电量（µAh），null 表示设备不提供 */
+    val chargeCounterUAh: Long? = null
 ) {
     val available: Boolean get() = percent in 0..100
 }
@@ -208,6 +210,25 @@ fun readPower(context: Context, voltageMv: Int, charging: Boolean): Pair<Double?
     return (if (charging) magnitude else -magnitude) to current
 }
 
+/**
+ * 电量计累计电量（µAh）。
+ * 与百分比不同，它靠库仑积分维护、不经取整，是唯一能拿来当「绝对标尺」的量。
+ * 有些 ROM 把 CHARGE_COUNTER 报成 Long.MIN_VALUE 之类的哨兵值，一律当不可用。
+ */
+fun readChargeCounterUAh(context: Context): Long? {
+    val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager ?: return null
+    val v = runCatching {
+        bm.getLongProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER)
+    }.getOrNull()
+    if (v != null && v > 0L && v != Long.MIN_VALUE) return v
+    // 少数机型 long 通道坏、int 通道正常，退回 int 再试一次
+    val i = runCatching {
+        bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER)
+    }.getOrNull()
+    if (i != null && i > 0 && i != Int.MAX_VALUE && i != Int.MIN_VALUE) return i.toLong()
+    return null
+}
+
 /** 完整读一次：电量、充电状态、温度、实时功耗、充电电流 */
 fun readBatteryOnce(context: Context): DeviceBattery {
     val intent = try {
@@ -224,7 +245,12 @@ fun readFrom(context: Context, intent: Intent?): DeviceBattery {
     val voltage = intent?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0) ?: 0
     val (watts, currentA) = readPower(context, voltage, battery.charging)
     val temp = battery.tempC ?: SysfsProbe.tempC()
-    return battery.copy(tempC = temp, watts = watts, currentA = currentA)
+    return battery.copy(
+        tempC = temp,
+        watts = watts,
+        currentA = currentA,
+        chargeCounterUAh = readChargeCounterUAh(context)
+    )
 }
 
 @Composable

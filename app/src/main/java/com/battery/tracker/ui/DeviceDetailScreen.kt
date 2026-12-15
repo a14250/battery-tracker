@@ -53,6 +53,10 @@ import com.battery.tracker.data.ChargeSample
 import com.battery.tracker.data.BatteryDao
 import com.battery.tracker.data.BatteryRecord
 import com.battery.tracker.data.Device
+import com.battery.tracker.util.CapacityCalibration
+import com.battery.tracker.util.DeviceBattery
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.battery.tracker.util.SessionManager
 import com.battery.tracker.util.analyze
 import com.battery.tracker.util.avgChargeWatts
@@ -89,12 +93,30 @@ fun DeviceDetailScreen(
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var curveRecordId by remember { mutableStateOf<Long?>(null) }
     var showEditParams by remember { mutableStateOf(false) }
+    // 容量标定：拿最近几次会话的电量计读数与电流积分对账
+    var calib by remember { mutableStateOf<CapacityCalibration.Summary?>(null) }
+    var calibChecked by remember { mutableStateOf(false) }
 
     LaunchedEffect(device?.type, battery.charging, battery.available) {
         val d = device ?: return@LaunchedEffect
         if (d.type == "phone" && battery.available) {
             SessionManager.reconcile(dao, d.id, battery.percent, battery.charging || battery.plugged)
         }
+    }
+
+    // 只在记录数量变化时重算，避免每次重组都读库
+    LaunchedEffect(records.size, device?.id) {
+        val d = device ?: return@LaunchedEffect
+        if (records.isEmpty()) { calibChecked = true; return@LaunchedEffect }
+        val results = withContext(Dispatchers.IO) {
+            records.take(8).mapNotNull { r ->
+                runCatching {
+                    CapacityCalibration.analyze(dao.samplesOf(r.id), d.capacityMah)
+                }.getOrNull()
+            }
+        }
+        calib = if (results.isEmpty()) null else CapacityCalibration.summarize(results)
+        calibChecked = true
     }
 
     val summary = analyze(records)
@@ -227,6 +249,16 @@ fun DeviceDetailScreen(
                         fontSize = 10.sp
                     )
                 }
+
+                Spacer(Modifier.height(10.dp))
+
+                // ---- 容量标定：电量计 vs 电流积分 ----
+                CapacityCalibrationCard(
+                    dev = device,
+                    battery = battery,
+                    calib = calib,
+                    checked = calibChecked
+                )
 
                 Spacer(Modifier.height(10.dp))
 
@@ -647,6 +679,122 @@ private fun ChargeCurveDialog(recordId: Long, dao: BatteryDao, onDismiss: () -> 
 
             Spacer(Modifier.height(14.dp))
             GlassButton("关闭", Modifier.fillMaxWidth()) { onDismiss() }
+        }
+    }
+}
+
+/**
+ * 容量标定卡：把电量计口径与电流积分口径摆在一起，让「谁在说谎」可判读。
+ *
+ * 优先用当下的电量计读数（装完就能出数，不用等下一次充电）；
+ * 历史采样的交叉验证是第二层，只用来判断电流读数有没有系统性偏差。
+ */
+@Composable
+private fun CapacityCalibrationCard(
+    dev: Device?,
+    battery: DeviceBattery,
+    calib: CapacityCalibration.Summary?,
+    checked: Boolean
+) {
+    GlassCard(modifier = Modifier.fillMaxWidth()) {
+        Text("容量标定", color = GlassText, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(4.dp))
+
+        if (!checked) {
+            Text("正在读取电量计…", color = TextSecondary, fontSize = 11.sp)
+            return@GlassCard
+        }
+
+        val nominal = dev?.capacityMah ?: 0
+        // 当下这一刻的电量计反推，最优先
+        val instant = CapacityCalibration.instantFullMah(battery.chargeCounterUAh, battery.percent)
+        val gauge = instant ?: calib?.gaugeFullMah
+        val integrated = calib?.integratedFullMah
+        val bias = calib?.currentBias()
+        val health = if (nominal > 0 && gauge != null) (gauge / nominal * 100).toInt() else null
+
+        if (gauge == null) {
+            if (integrated != null) {
+                Metric(
+                    label = "电流积分口径",
+                    value = "%.0f mAh".format(integrated),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(6.dp))
+            }
+            Text(
+                text = when {
+                    !battery.available -> "还没读到电池状态，稍等一秒。"
+                    calib != null && !calib.historyHadCounter ->
+                        "刚装上这一版：之前的会话没有记录电量计读数，当前也读不到 CHARGE_COUNTER，" +
+                            "所以没法给出绝对容量。上面的积分值只能内部比较，不能当健康度。"
+                    else -> "本机不提供电量计读数（CHARGE_COUNTER 为空），无法给出绝对容量。" +
+                        "上面的积分值只能内部比较，不能当健康度。"
+                },
+                color = WarnOrange,
+                fontSize = 10.sp
+            )
+            return@GlassCard
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Metric(
+                label = "电量计容量",
+                value = "%.0f mAh".format(gauge),
+                modifier = Modifier.weight(1f),
+                accent = AccentMint
+            )
+            Metric(
+                label = "健康度",
+                value = health?.let { "$it%" } ?: "需填标称",
+                modifier = Modifier.weight(1f),
+                accent = AccentMint
+            )
+            Metric(
+                label = "积分口径",
+                value = integrated?.let { "%.0f mAh".format(it) } ?: "--",
+                modifier = Modifier.weight(1f)
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+
+        if (instant != null) {
+            Text(
+                "实时读数：%d mAh @ %d%%（电量计 ÷ 当前电量），单点误差约 ±0.5%%。".format(
+                    (battery.chargeCounterUAh ?: 0L) / 1000, battery.percent
+                ),
+                color = TextSecondary,
+                fontSize = 10.sp
+            )
+            Spacer(Modifier.height(4.dp))
+        }
+
+        // 没有逐段对账数据时，用两个口径的总差给一条线索（不下结论）
+        val roughGap = if (integrated != null) integrated / gauge - 1.0 else null
+        Text(
+            text = when {
+                bias != null && bias < 0 ->
+                    "历史积分比电量计低约 %.0f%%，本机电流读数系统性偏小；容量以电量计为准，功率也跟着偏小。"
+                        .format(-bias * 100)
+                bias != null ->
+                    "历史积分比电量计高约 %.0f%%，容量仍以电量计为准。".format(bias * 100)
+                roughGap != null && kotlin.math.abs(roughGap) < 0.05 ->
+                    "两个口径差不到 5%，本机电流读数可信。"
+                roughGap != null && roughGap < 0 ->
+                    "积分口径比电量计低约 %.0f%%。一个是当下瞬时值、一个是历史累加，还不能定论；" +
+                        "再完整充一次电，用逐段对账确认电流读数是否偏小。".format(-roughGap * 100)
+                roughGap != null ->
+                    "积分口径比电量计高约 %.0f%%，等新采样逐段对账后再定论。".format(roughGap * 100)
+                else ->
+                    "再完整充一次电（涨 5% 以上），就能拿电量计当尺子核对电流读数准不准。"
+            },
+            color = if (bias != null) WarnOrange else TextSecondary,
+            fontSize = 10.sp
+        )
+
+        if (nominal <= 0) {
+            Spacer(Modifier.height(4.dp))
+            Text("设备容量还没填，填上才能算健康度。", color = WarnOrange, fontSize = 10.sp)
         }
     }
 }

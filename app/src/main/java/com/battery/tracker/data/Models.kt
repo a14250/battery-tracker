@@ -55,5 +55,11 @@ data class ChargeSample(
     val watts: Double,
     val tempC: Double,
     /** 充电电流（A，绝对值），0 表示未采集到 */
-    @ColumnInfo(defaultValue = "0") val currentA: Double = 0.0
+    @ColumnInfo(defaultValue = "0") val currentA: Double = 0.0,
+    /**
+     * 电量计累计电量（µAh，BatteryManager.CHARGE_COUNTER）。
+     * 这是唯一能当「绝对标尺」用的量：它由电量计自己按库仑积分维护，
+     * 不经过百分比取整，可以和电流积分互相校验。0 表示该机型不提供。
+     */
+    @ColumnInfo(defaultValue = "0") val chargeCounterUAh: Long = 0L
 )

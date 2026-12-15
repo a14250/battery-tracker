@@ -176,7 +176,8 @@ class ChargeWatcherService : Service() {
                 percent = if (s.percent >= 0) s.percent else session.beforeBattery,
                 watts = s.watts ?: 0.0,
                 tempC = s.tempC ?: 0.0,
-                currentA = s.currentA ?: 0.0
+                currentA = s.currentA ?: 0.0,
+                chargeCounterUAh = s.chargeCounterUAh ?: 0L
             )
         )
         // 拿 CPU 唤醒锁，锁屏后系统的延时任务不会被挂起（30 分钟自动过期，每拍续期）

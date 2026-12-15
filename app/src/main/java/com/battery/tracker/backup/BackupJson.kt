@@ -75,6 +75,7 @@ object BackupJson {
                                 put(round(s.currentA))
                                 put(round(s.tempC))
                                 put(s.percent)
+                                put(s.chargeCounterUAh)
                             }
                         )
                     }
@@ -174,7 +175,9 @@ object BackupJson {
                         percent = quad.optInt(4, 0),
                         watts = quad.optDouble(1, 0.0),
                         tempC = quad.optDouble(3, 0.0),
-                        currentA = quad.optDouble(2, 0.0)
+                        currentA = quad.optDouble(2, 0.0),
+                        // 老备份没有第 6 列，optLong 会回落到 0（当作未采集）
+                        chargeCounterUAh = quad.optLong(5, 0L)
                     )
                 )
             }
