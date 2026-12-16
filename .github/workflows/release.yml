@@ -11,44 +11,47 @@ permissions:
   contents: write
   actions: write
 
-# 发布新版本时改这个 env 块（APK 先传到可公开下载的地址）
+# 发布新版本时改这个 env 块（APK 先传到可公开下载的地址，多给几个备份链接）
 env:
   TAG: v1.29
-  APK_URL: https://aka.doubaocdn.com/s/ig4mtqKahO
+  APK_NAME: battery-tracker-v1.29.apk
   APK_SHA: 2ebe2a3187fc3331bf74d10d18cac215d13c8b569678a676bf580aa73b4b43e0
+  APK_URLS: |
+    https://aka.doubaocdn.com/s/ig4mtqKahO
+    https://aka.doubaocdn.com/s/al0t8D5sIW
 
 jobs:
   publish:
     runs-on: ubuntu-latest
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
 
       - name: 下载并校验 APK
-        continue-on-error: true
         run: |
+          set -uo pipefail
           mkdir -p dist
-          {
-            echo '=== url ==='; echo "$APK_URL"
-            echo '=== curl ==='
-            curl -v -fL --retry 3 --retry-all-errors -o dist/battery-tracker-v1.29.apk "$APK_URL" 2>&1 || echo "curl exit=$?"
-            echo '=== dist ==='
-            ls -l dist/ || true
-            echo '=== sha ==='
-            sha256sum dist/* || true
-          } > /tmp/dl.log 2>&1
-          tail -40 /tmp/dl.log
-          if [ -s dist/battery-tracker-v1.29.apk ]; then
-            echo "$APK_SHA  dist/battery-tracker-v1.29.apk" | sha256sum -c -
-          fi
+          ok=0
+          while read -r url; do
+            [ -z "$url" ] && continue
+            echo "== try $url"
+            for i in 1 2 3; do
+              curl -sSL --max-time 60 --connect-timeout 15 -o "dist/$APK_NAME" "$url" && echo "got $(stat -c%s "dist/$APK_NAME") bytes" && break
+              echo "attempt $i failed, retry"
+              sleep 3
+            done
+            if [ -s "dist/$APK_NAME" ] && echo "$APK_SHA  dist/$APK_NAME" | sha256sum -c - ; then ok=1; break; fi
+          done <<< "$APK_URLS"
+          if [ "$ok" != "1" ]; then echo '所有镜像都拿不到可用 APK'; exit 1; fi
+          ls -l dist/
 
       - name: 发布
-        if: success()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euxo pipefail
           gh release delete "$TAG" --yes --cleanup-tag || true
-          gh release create "$TAG" dist/battery-tracker-v1.29.apk \
+          gh release create "$TAG" "dist/$APK_NAME" \
             --title "续航记录仪 v1.29" \
             --notes "### 修复
 
@@ -63,13 +66,3 @@ jobs:
 
           - `battery-tracker-v1.29.apk` SHA-256：`2ebe2a3187fc3331bf74d10d18cac215d13c8b569678a676bf580aa73b4b43e0`
           - versionCode 38，签名与旧版一致，覆盖安装不丢数据"
-
-      - name: 失败时回写日志
-        if: failure()
-        run: |
-          git config user.name 'a14250'
-          git config user.email 'a14250@users.noreply.github.com'
-          cp /tmp/dl.log ci-log.txt || echo 'no log' > ci-log.txt
-          git add -f ci-log.txt
-          git commit -m 'chore(ci): 回写发布失败日志' || true
-          git push origin HEAD:main || true
