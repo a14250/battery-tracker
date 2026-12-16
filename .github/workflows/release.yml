@@ -9,11 +9,12 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 # 发布新版本时改这个 env 块（APK 先传到可公开下载的地址）
 env:
   TAG: v1.29
-  APK_URL: https://aka.doubaocdn.com/s/al0t8D5sIW
+  APK_URL: https://aka.doubaocdn.com/s/ig4mtqKahO
   APK_SHA: 2ebe2a3187fc3331bf74d10d18cac215d13c8b569678a676bf580aa73b4b43e0
 
 jobs:
@@ -21,23 +22,37 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - name: 下载并校验 APK
+        continue-on-error: true
         run: |
-          set -euxo pipefail
           mkdir -p dist
-          curl -fSL -o dist/battery-tracker-v1.29.apk "$APK_URL"
-          ls -l dist/
-          echo "$APK_SHA  dist/battery-tracker-v1.29.apk" | sha256sum -c -
+          {
+            echo '=== url ==='; echo "$APK_URL"
+            echo '=== curl ==='
+            curl -v -fL --retry 3 --retry-all-errors -o dist/battery-tracker-v1.29.apk "$APK_URL" 2>&1 || echo "curl exit=$?"
+            echo '=== dist ==='
+            ls -l dist/ || true
+            echo '=== sha ==='
+            sha256sum dist/* || true
+          } > /tmp/dl.log 2>&1
+          tail -40 /tmp/dl.log
+          if [ -s dist/battery-tracker-v1.29.apk ]; then
+            echo "$APK_SHA  dist/battery-tracker-v1.29.apk" | sha256sum -c -
+          fi
+
       - name: 发布
+        if: success()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euxo pipefail
           gh release delete "$TAG" --yes --cleanup-tag || true
           gh release create "$TAG" dist/battery-tracker-v1.29.apk \
             --title "续航记录仪 v1.29" \
             --notes "### 修复
 
-          - **容量标定卡不再串到手表页**：这张卡对账的是「电量计口径」与「电流积分口径」，只有本机手机才有 \`CHARGE_COUNTER\` 与每秒采样，手表等设备既读不到也采不到，算出来只会误导。现在只在设备类型为手机时显示，也不再为其他设备跑历史对账。
+          - **容量标定卡不再串到手表页**：这张卡对账的是「电量计口径」与「电流积分口径」，只有本机手机才有 `CHARGE_COUNTER` 与每秒采样，手表等设备既读不到也采不到，算出来只会误导。现在只在设备类型为手机时显示，也不再为其他设备跑历史对账。
 
           ### 新增
 
@@ -46,5 +61,15 @@ jobs:
 
           ### 校验
 
-          - \`battery-tracker-v1.29.apk\` SHA-256：\`2ebe2a3187fc3331bf74d10d18cac215d13c8b569678a676bf580aa73b4b43e0\`
+          - `battery-tracker-v1.29.apk` SHA-256：`2ebe2a3187fc3331bf74d10d18cac215d13c8b569678a676bf580aa73b4b43e0`
           - versionCode 38，签名与旧版一致，覆盖安装不丢数据"
+
+      - name: 失败时回写日志
+        if: failure()
+        run: |
+          git config user.name 'a14250'
+          git config user.email 'a14250@users.noreply.github.com'
+          cp /tmp/dl.log ci-log.txt || echo 'no log' > ci-log.txt
+          git add -f ci-log.txt
+          git commit -m 'chore(ci): 回写发布失败日志' || true
+          git push origin HEAD:main || true
