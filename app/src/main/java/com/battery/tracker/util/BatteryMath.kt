@@ -122,6 +122,25 @@ fun predictNextChargeTime(now: Long, rate: Double?, current: Int, target: Int): 
     return now + (h * 3_600_000.0).toLong()
 }
 
+/**
+ * 没有实时电量读数的设备（手表、平板、耳机盒等）回推当前电量。
+ *
+ * 手上没有这块设备的电量计，只能用「最近一次拔电电量」当锚点，
+ * 乘上平均耗电速率推算到此刻还剩多少。锚点越新越准；
+ * 电量回推到 0 就截断，表示「按这个速率早该充了」。
+ *
+ * @param anchorPercent 最近一次拔电时的电量（1..100）
+ * @param anchorTs 最近一次拔电的时间戳
+ * @param rate 平均耗电速率（%/h）
+ */
+fun estimatedPercentSince(anchorPercent: Int, anchorTs: Long, rate: Double?, now: Long): Int? {
+    if (anchorPercent !in 1..100) return null
+    if (rate == null || rate <= 0.0) return null
+    if (anchorTs <= 0L || now <= anchorTs) return anchorPercent
+    val dropped = rate * hoursBetween(anchorTs, now)
+    return (anchorPercent - dropped).coerceIn(0.0, 100.0).toInt()
+}
+
 fun buildTimestamp(year: Int, month: Int, day: Int, hour: Int, minute: Int): Long {
     val cal = Calendar.getInstance()
     cal.set(Calendar.YEAR, year)

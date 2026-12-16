@@ -68,10 +68,14 @@ import com.battery.tracker.util.formatHours
 import com.battery.tracker.util.formatTime
 import com.battery.tracker.util.formatClock
 import com.battery.tracker.util.hoursBetween
+import com.battery.tracker.util.estimatedPercentSince
 import com.battery.tracker.util.predictNextChargeTime
 import com.battery.tracker.util.rememberDeviceBattery
 import com.battery.tracker.util.rememberClockTicker
 import kotlinx.coroutines.launch
+
+/** 电量降到这个百分比就该充电了（和设备卡片一致） */
+private const val LOW_BATTERY_TARGET = 20
 
 @Composable
 fun DeviceDetailScreen(
@@ -104,9 +108,12 @@ fun DeviceDetailScreen(
         }
     }
 
-    // 只在记录数量变化时重算，避免每次重组都读库
+    // 只在记录数量变化时重算，避免每次重组都读库。
+    // 容量标定比较的是「电量计口径」和「电流积分口径」，只有本机手机才有电量计读数，
+    // 手表等设备既读不到 CHARGE_COUNTER 也没有本机采样，算出来只会是误导，所以直接跳过。
     LaunchedEffect(records.size, device?.id) {
         val d = device ?: return@LaunchedEffect
+        if (d.type != "phone") { calibChecked = true; return@LaunchedEffect }
         if (records.isEmpty()) { calibChecked = true; return@LaunchedEffect }
         val results = withContext(Dispatchers.IO) {
             records.take(8).mapNotNull { r ->
@@ -121,8 +128,21 @@ fun DeviceDetailScreen(
 
     val summary = analyze(records)
     val rate = summary.avgPercentPerHour
-    val nextCharge = if (device?.type == "phone" && battery.available && !battery.charging) {
-        predictNextChargeTime(now, rate, battery.percent, 20)
+    val isPhone = device?.type == "phone"
+    // 最近一次拔电：没有实时读数的设备拿它当推算锚点
+    val latestRecord = records.maxByOrNull { it.chargeEndTime }
+    // 当前电量：手机读实时值，其他设备用「上次拔电电量 − 这段时间的消耗」回推
+    val currentPercent: Int? = when {
+        isPhone && battery.available -> battery.percent
+        !isPhone -> latestRecord?.let {
+            estimatedPercentSince(it.afterBattery, it.chargeEndTime, rate, now)
+        }
+        else -> null
+    }
+    val charging = isPhone && battery.charging
+    val overdue = !charging && currentPercent != null && currentPercent <= LOW_BATTERY_TARGET
+    val nextCharge = if (!charging && currentPercent != null) {
+        predictNextChargeTime(now, rate, currentPercent, LOW_BATTERY_TARGET)
     } else null
 
     LiquidBackground {
@@ -180,7 +200,9 @@ fun DeviceDetailScreen(
                         Metric(
                             label = "预计下次充电",
                             value = when {
-                                device?.type != "phone" -> "手动记录"
+                                charging -> "充电中"
+                                currentPercent == null -> "--"
+                                overdue -> "该充电了"
                                 nextCharge == null -> "--"
                                 else -> formatTime(nextCharge)
                             },
@@ -191,7 +213,10 @@ fun DeviceDetailScreen(
                     Spacer(Modifier.height(10.dp))
                     Text(
                         text = "共 ${records.size} 条记录 · 有效周期 ${summary.validCycleCount} 个\n" +
-                            "耗电速率 =（上次拔电电量 − 本次插电电量）÷ 使用时长",
+                            "耗电速率 =（上次拔电电量 − 本次插电电量）÷ 使用时长" +
+                            if (!isPhone && currentPercent != null && latestRecord != null)
+                                "\n非本机设备：以 ${formatTime(latestRecord.chargeEndTime)} 拔电 ${latestRecord.afterBattery}% 为锚点回推，此刻约 ${currentPercent}%"
+                            else "",
                         color = TextSecondary,
                         fontSize = 10.sp
                     )
@@ -252,15 +277,17 @@ fun DeviceDetailScreen(
 
                 Spacer(Modifier.height(10.dp))
 
-                // ---- 容量标定：电量计 vs 电流积分 ----
-                CapacityCalibrationCard(
-                    dev = device,
-                    battery = battery,
-                    calib = calib,
-                    checked = calibChecked
-                )
+                // ---- 容量标定：电量计 vs 电流积分（只有本机手机有电量计，其他设备不显示）----
+                if (isPhone) {
+                    CapacityCalibrationCard(
+                        dev = device,
+                        battery = battery,
+                        calib = calib,
+                        checked = calibChecked
+                    )
 
-                Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(10.dp))
+                }
 
                 // ---- 统计折线图 ----
                 GlassCard(modifier = Modifier.fillMaxWidth()) {

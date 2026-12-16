@@ -49,6 +49,7 @@ import com.battery.tracker.util.DeviceBattery
 import com.battery.tracker.util.SessionManager
 import com.battery.tracker.util.analyze
 import com.battery.tracker.util.formatWattsSigned
+import com.battery.tracker.util.estimatedPercentSince
 import com.battery.tracker.util.formatAgo
 import com.battery.tracker.util.rememberClockTicker
 import com.battery.tracker.util.formatHours
@@ -364,8 +365,16 @@ private fun DeviceCard(
     val latest = records.firstOrNull()
     val summary = analyze(records)
     val lastCycle = summary.lastCycle
-    val nextCharge = if (device.type == "phone" && battery != null && battery.available && !battery.charging) {
-        predictNextChargeTime(now, summary.avgPercentPerHour, battery.percent, LOW_BATTERY_TARGET)
+    // 手机读实时电量；手表等设备用「上次拔电电量 − 这段时间的消耗」回推，两者都能给下次充电时间
+    val livePercent = if (device.type == "phone" && battery != null && battery.available && !battery.charging) {
+        battery.percent
+    } else null
+    val estimatedPercent = livePercent ?: if (device.type != "phone") {
+        latest?.let { estimatedPercentSince(it.afterBattery, it.chargeEndTime, summary.avgPercentPerHour, now) }
+    } else null
+    val charging = device.type == "phone" && battery?.charging == true
+    val nextCharge = if (!charging && estimatedPercent != null) {
+        predictNextChargeTime(now, summary.avgPercentPerHour, estimatedPercent, LOW_BATTERY_TARGET)
     } else null
 
     val accent = deviceAccent(device.id)
@@ -425,19 +434,19 @@ private fun DeviceCard(
             )
         }
 
-        if (device.type == "phone") {
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = when {
-                    battery == null || !battery.available -> "预计下次充电：--"
-                    battery.charging -> "预计下次充电：充电完成后开始使用"
-                    nextCharge == null -> "预计下次充电：完成两次充电后可推算"
-                    else -> "预计下次充电：${formatTime(nextCharge)}"
-                },
-                color = AccentCyan,
-                fontSize = 11.sp
-            )
-        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = when {
+                charging -> "预计下次充电：充电完成后开始使用"
+                estimatedPercent == null -> "预计下次充电：完成两次充电后即可推算"
+                estimatedPercent <= LOW_BATTERY_TARGET -> "预计下次充电：该充电了（此刻约 $estimatedPercent%）"
+                nextCharge == null -> "预计下次充电：--"
+                device.type == "phone" -> "预计下次充电：${formatTime(nextCharge)}"
+                else -> "预计下次充电：${formatTime(nextCharge)}（按上次拔电 ${latest?.afterBattery ?: "--"}% 回推约 $estimatedPercent%）"
+            },
+            color = AccentCyan,
+            fontSize = 11.sp
+        )
     }
 }
 
