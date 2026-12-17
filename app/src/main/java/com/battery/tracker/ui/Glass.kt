@@ -1,17 +1,21 @@
 package com.battery.tracker.ui
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -275,5 +279,75 @@ fun Metric(
             fontSize = 15.sp,
             fontWeight = FontWeight.SemiBold
         )
+    }
+}
+
+/**
+ * 两段式（或多段）分段开关：按下即微缩，选中态用强调色淡底 + 描边，
+ * 切换时颜色渐变而不是硬切。用在设备详情页的「充电统计 / 耗电统计」。
+ */
+@Composable
+fun GlassSegmented(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val mono = LocalMono.current
+    val outerShape = RoundedCornerShape(999.dp)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(outerShape)
+            .background(mono.surfaceElevated)
+            .border(0.8.dp, mono.separator, outerShape)
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        options.forEachIndexed { index, label ->
+            val selected = index == selectedIndex
+            val interaction = remember { MutableInteractionSource() }
+            val pressed by interaction.collectIsPressedAsState()
+            val scale by animateFloatAsState(
+                targetValue = if (pressed) 0.97f else 1f,
+                animationSpec = spring(dampingRatio = 1f, stiffness = 420f),
+                label = "segScale"
+            )
+            val bg by animateColorAsState(
+                targetValue = if (selected) mono.accent.copy(alpha = 0.18f) else Color.Transparent,
+                animationSpec = tween(180),
+                label = "segBg"
+            )
+            val fg by animateColorAsState(
+                targetValue = if (selected) mono.accent else mono.secondary,
+                animationSpec = tween(180),
+                label = "segFg"
+            )
+            val shape = RoundedCornerShape(999.dp)
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                    }
+                    .clip(shape)
+                    .background(bg)
+                    .then(
+                        if (selected) Modifier.border(0.8.dp, mono.accent.copy(alpha = 0.45f), shape)
+                        else Modifier
+                    )
+                    .clickable(interactionSource = interaction, indication = null) { onSelect(index) }
+                    .padding(vertical = 11.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = label,
+                    color = fg,
+                    fontSize = 14.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                )
+            }
+        }
     }
 }

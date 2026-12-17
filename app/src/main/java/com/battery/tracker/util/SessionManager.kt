@@ -52,7 +52,7 @@ object SessionManager {
         )
     }
 
-    /** 结束充电会话（拔电那一刻） */
+    /** 结束充电会话（拔电那一刻）。同时按容量标定口径算好「充入 mAh」落库 */
     suspend fun end(
         dao: BatteryDao,
         session: BatteryRecord,
@@ -63,7 +63,15 @@ object SessionManager {
     ) = gate.withLock {
         if (session.chargeEndTime > 0L) return@withLock
         chargingStates[session.deviceId] = false
-        dao.finishSession(session.id, time, percent.coerceIn(0, 100), tempC, watts)
+        val p = percent.coerceIn(0, 100)
+        // 充入 mAh：电量计差值 > 标定容量 × 电量增幅 > 电流积分（详见 CapacityStats）
+        val charged = try {
+            val samples = dao.samplesOf(session.id)
+            CapacityStats.chargedMah(samples, session.beforeBattery, p) ?: 0.0
+        } catch (_: Exception) {
+            0.0
+        }
+        dao.finishSession(session.id, time, p, tempC, watts, charged)
     }
 
     /**

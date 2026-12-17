@@ -3,6 +3,8 @@ package com.battery.tracker.backup
 import com.battery.tracker.data.BatteryDao
 import com.battery.tracker.data.BatteryRecord
 import com.battery.tracker.data.ChargeSample
+import com.battery.tracker.data.DischargeRecord
+import com.battery.tracker.data.DischargeSample
 import com.battery.tracker.data.Device
 import org.json.JSONArray
 import org.json.JSONObject
@@ -22,11 +24,14 @@ object BackupJson {
     data class Counts(
         val devices: Int,
         val records: Int,
-        val samples: Int = 0
+        val samples: Int = 0,
+        val dischargeRecords: Int = 0
     ) {
-        override fun toString(): String =
-            if (samples > 0) "$devices 台设备、$records 条记录、$samples 个采样点"
-            else "$devices 台设备、$records 条记录"
+        override fun toString(): String = buildString {
+            append("$devices 台设备、$records 条记录")
+            if (dischargeRecords > 0) append("、$dischargeRecords 条耗电记录")
+            if (samples > 0) append("、$samples 个采样点")
+        }
     }
 
     data class ExportResult(val json: String, val counts: Counts)
@@ -62,6 +67,7 @@ object BackupJson {
                 put("end", r.chargeEndTime)
                 put("before", r.beforeBattery)
                 put("after", r.afterBattery)
+                put("chargedMah", round(r.chargedMah))
             }
             if (includeSamples) {
                 val samples = dao.samplesOf(r.id)
@@ -86,9 +92,54 @@ object BackupJson {
             recordArr.put(o)
         }
         root.put("records", recordArr)
+
+        // ---- 耗电记录 + 采样（没有也不影响老版本导入：读取时按可选数组处理） ----
+        val disArr = JSONArray()
+        var disSampleCount = 0
+        dao.allDischargeRecordsOnce().forEach { r ->
+            val device = devices.firstOrNull { it.id == r.deviceId } ?: return@forEach
+            val o = JSONObject().apply {
+                put("device", device.name)
+                put("type", device.type)
+                put("start", r.startTime)
+                put("end", r.endTime)
+                put("startPercent", r.startPercent)
+                put("endPercent", r.endPercent)
+                put("avgWatts", round(r.avgWatts))
+                put("peakWatts", round(r.peakWatts))
+                put("drainedMah", round(r.drainedMah))
+                put("screenOnSec", r.screenOnSec)
+                put("startCounterUAh", r.startCounterUAh)
+                put("sampleCount", r.sampleCount)
+            }
+            if (includeSamples) {
+                val samples = dao.dischargeSamplesOf(r.id)
+                if (samples.isNotEmpty()) {
+                    val arr = JSONArray()
+                    samples.forEach { d ->
+                        arr.put(
+                            JSONArray().apply {
+                                put(d.ts)
+                                put(round(d.watts))
+                                put(round(d.currentA))
+                                put(round(d.tempC))
+                                put(d.percent)
+                                put(d.chargeCounterUAh)
+                                put(if (d.screenOn) 1 else 0)
+                            }
+                        )
+                    }
+                    o.put("samples", arr)
+                    disSampleCount += samples.size
+                }
+            }
+            disArr.put(o)
+        }
+        root.put("dischargeRecords", disArr)
+
         return ExportResult(
             root.toString(2),
-            Counts(devices.size, recordArr.length(), sampleCount)
+            Counts(devices.size, recordArr.length(), sampleCount + disSampleCount, disArr.length())
         )
     }
 
@@ -155,7 +206,8 @@ object BackupJson {
                     chargeEndTime = end,
                     afterBattery = o.optInt("after", 0),
                     chargeStartTime = start,
-                    beforeBattery = o.optInt("before", 0)
+                    beforeBattery = o.optInt("before", 0),
+                    chargedMah = o.optDouble("chargedMah", 0.0)
                 )
             )
             recordAdded++
@@ -187,6 +239,67 @@ object BackupJson {
                 sampleAdded += batch.size
             }
         }
-        return Counts(deviceAdded, recordAdded, sampleAdded)
+        // ---- 耗电记录（老备份没有这个数组，直接跳过） ----
+        val disArr = root.optJSONArray("dischargeRecords") ?: JSONArray()
+        val existingDis = dao.allDischargeRecordsOnce()
+        val seenDis = HashSet<String>()
+        existingDis.forEach { r ->
+            val devName = existing.firstOrNull { it.id == r.deviceId }?.name ?: ""
+            seenDis.add(devName + "|" + r.startTime + "|" + r.endTime)
+        }
+        var disAdded = 0
+        for (i in 0 until disArr.length()) {
+            val o = disArr.optJSONObject(i) ?: continue
+            val name = o.optString("device")
+            val type = o.optString("type", "phone")
+            val deviceId = byName[name + "|" + type] ?: byName[name + "|phone"] ?: continue
+            val start = o.optLong("start", 0L)
+            val end = o.optLong("end", 0L)
+            if (start <= 0L) continue
+            val key = name + "|" + start + "|" + end
+            if (seenDis.contains(key)) continue
+            seenDis.add(key)
+            val newId = dao.insertDischargeRecord(
+                DischargeRecord(
+                    deviceId = deviceId,
+                    startTime = start,
+                    endTime = end,
+                    startPercent = o.optInt("startPercent", 0),
+                    endPercent = o.optInt("endPercent", 0),
+                    avgWatts = o.optDouble("avgWatts", 0.0),
+                    peakWatts = o.optDouble("peakWatts", 0.0),
+                    drainedMah = o.optDouble("drainedMah", 0.0),
+                    screenOnSec = o.optLong("screenOnSec", 0L),
+                    startCounterUAh = o.optLong("startCounterUAh", 0L),
+                    sampleCount = o.optInt("sampleCount", 0)
+                )
+            )
+            disAdded++
+            val sampleArr = o.optJSONArray("samples") ?: continue
+            val batch = ArrayList<DischargeSample>(sampleArr.length())
+            for (j in 0 until sampleArr.length()) {
+                val a = sampleArr.optJSONArray(j) ?: continue
+                val ts = a.optLong(0, 0L)
+                if (ts <= 0L) continue
+                batch.add(
+                    DischargeSample(
+                        sessionId = newId,
+                        deviceId = deviceId,
+                        ts = ts,
+                        watts = a.optDouble(1, 0.0),
+                        currentA = a.optDouble(2, 0.0),
+                        tempC = a.optDouble(3, 0.0),
+                        percent = a.optInt(4, 0),
+                        chargeCounterUAh = a.optLong(5, 0L),
+                        screenOn = a.optInt(6, 0) == 1
+                    )
+                )
+            }
+            if (batch.isNotEmpty()) {
+                batch.chunked(500).forEach { dao.insertDischargeSamples(it) }
+                sampleAdded += batch.size
+            }
+        }
+        return Counts(deviceAdded, recordAdded, sampleAdded, disAdded)
     }
 }

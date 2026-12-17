@@ -38,7 +38,13 @@ data class BatteryRecord(
     /** 插电瞬间系统实时功耗（W，负数表示放电） */
     @ColumnInfo(defaultValue = "0") val startWatts: Double = 0.0,
     /** 拔电瞬间系统实时功耗（W） */
-    @ColumnInfo(defaultValue = "0") val endWatts: Double = 0.0
+    @ColumnInfo(defaultValue = "0") val endWatts: Double = 0.0,
+    /**
+     * 本次充入电量（mAh）。结束时按容量标定口径写入：
+     * 优先取电量计差值（CHARGE_COUNTER 首尾差），其次按标定容量 × 电量增幅折算。
+     * 0 表示尚未计算（老记录）或当时没有可用口径。
+     */
+    @ColumnInfo(defaultValue = "0") val chargedMah: Double = 0.0
 )
 
 /**
@@ -62,4 +68,51 @@ data class ChargeSample(
      * 不经过百分比取整，可以和电流积分互相校验。0 表示该机型不提供。
      */
     @ColumnInfo(defaultValue = "0") val chargeCounterUAh: Long = 0L
+)
+
+/**
+ * 一次耗电（使用）记录：从拔电 / 结束充电那一刻自动静默开始，到插电 / 开始充电时结束。
+ * 和充电记录一样由常驻服务自动维护，用户不用手动操作。
+ */
+@Entity(tableName = "discharge_records", indices = [Index("deviceId")])
+data class DischargeRecord(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val deviceId: Long,
+    val startTime: Long,
+    /** 0 表示仍在耗电中 */
+    val endTime: Long = 0,
+    val startPercent: Int,
+    val endPercent: Int = 0,
+    /** 平均放电功率（W，正值表示耗电） */
+    val avgWatts: Double = 0.0,
+    /** 峰值放电功率（W） */
+    val peakWatts: Double = 0.0,
+    /** 已耗电电量（mAh） */
+    val drainedMah: Double = 0.0,
+    /** 亮屏且已解锁的累计时长（秒） */
+    val screenOnSec: Long = 0,
+    /** 开始那一刻的电量计读数（µAh），0 表示不可用 */
+    val startCounterUAh: Long = 0,
+    val sampleCount: Int = 0
+)
+
+/**
+ * 耗电过程中的采样点：每 10 秒一个，用来画今日耗电曲线、算平均 / 峰值放电功率和亮屏时长。
+ * sessionId 指向 discharge_records.id。
+ */
+@Entity(tableName = "discharge_samples", indices = [Index("sessionId"), Index("ts")])
+data class DischargeSample(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val sessionId: Long,
+    val deviceId: Long,
+    val ts: Long,
+    val percent: Int,
+    /** 放电功率（W，正值表示耗电），0 表示未读到 */
+    val watts: Double = 0.0,
+    val tempC: Double = 0.0,
+    val currentA: Double = 0.0,
+    /** 电量计读数（µAh），0 表示该机型不提供 */
+    val chargeCounterUAh: Long = 0L,
+    /** 采样那一刻是否亮屏且已解锁 */
+    val screenOn: Boolean = false
 )

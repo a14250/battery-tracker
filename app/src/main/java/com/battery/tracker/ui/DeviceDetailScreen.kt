@@ -54,6 +54,7 @@ import com.battery.tracker.data.BatteryDao
 import com.battery.tracker.data.BatteryRecord
 import com.battery.tracker.data.Device
 import com.battery.tracker.util.CapacityCalibration
+import com.battery.tracker.util.CapacityStats
 import com.battery.tracker.util.DeviceBattery
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -91,6 +92,9 @@ fun DeviceDetailScreen(
     // 相对时间文案（预计下次充电等）需要定时驱动刷新
     val now = rememberClockTicker(10_000L)
     val records by dao.recordsOf(deviceId).collectAsState(initial = emptyList())
+    val dischargeRecords by dao.dischargeRecordsOf(deviceId).collectAsState(initial = emptyList())
+    // 0 = 充电统计，1 = 耗电统计（只对手机显示切换）
+    var statTab by remember(deviceId) { mutableIntStateOf(0) }
     val device by produceState<Device?>(initialValue = null, deviceId) { value = dao.deviceById(deviceId) }
     // 进行中的会话用 Flow 订阅，插电 / 拔电 / 手动开始结束都会立刻反映到界面上
     val session by dao.activeSessionFlow(deviceId).collectAsState(initial = null)
@@ -139,6 +143,13 @@ fun DeviceDetailScreen(
         }
         else -> null
     }
+    // 容量标定出的满电容量（电量计 → 历史标定 → 标称 × 健康度），给充入 mAh 折算兜底
+    val calibratedFullMah: Double? = CapacityStats.effectiveFullMah(
+        device?.capacityMah ?: 0,
+        device?.healthPercent ?: 100,
+        CapacityCalibration.instantFullMah(battery.chargeCounterUAh, battery.percent),
+        calib?.gaugeFullMah
+    )
     val charging = isPhone && battery.charging
     val overdue = !charging && currentPercent != null && currentPercent <= LOW_BATTERY_TARGET
     val nextCharge = if (!charging && currentPercent != null) {
@@ -287,8 +298,34 @@ fun DeviceDetailScreen(
                     )
 
                     Spacer(Modifier.height(10.dp))
+
+                    // ---- 充电统计 / 耗电统计 切换 ----
+                    GlassSegmented(
+                        options = listOf("充电统计", "耗电统计"),
+                        selectedIndex = statTab,
+                        onSelect = { statTab = it }
+                    )
+
+                    Spacer(Modifier.height(10.dp))
                 }
 
+                val showDischarge = isPhone && statTab == 1
+                if (showDischarge) {
+                    DischargeStatsPane(
+                        dao = dao,
+                        deviceId = deviceId,
+                        battery = battery,
+                        chargeRecords = if (session != null) records + listOf(session!!) else records,
+                        dischargeRecords = dischargeRecords,
+                        now = now,
+                        onDelete = { rec ->
+                            scope.launch {
+                                dao.deleteDischargeSamples(rec.id)
+                                dao.deleteDischargeRecord(rec.id)
+                            }
+                        }
+                    )
+                } else {
                 // ---- 统计折线图 ----
                 GlassCard(modifier = Modifier.fillMaxWidth()) {
                     Text("趋势统计", color = GlassText, fontSize = 15.sp, fontWeight = FontWeight.Bold)
@@ -358,10 +395,14 @@ fun DeviceDetailScreen(
                 }
                 records.forEach { record ->
                     Spacer(Modifier.height(10.dp))
+                    val fallbackMah = calibratedFullMah
+                        ?.let { it * (record.afterBattery - record.beforeBattery) / 100.0 }
+                        ?.takeIf { it > 0.5 }
                     RecordRow(
                         record = record,
                         capacityMah = device?.capacityMah ?: 0,
                         healthPercent = device?.healthPercent ?: 100,
+                        chargedMah = record.chargedMah.takeIf { it > 0.5 } ?: fallbackMah,
                         onOpenCurve = { curveRecordId = record.id },
                         onDelete = {
                             scope.launch {
@@ -376,23 +417,30 @@ fun DeviceDetailScreen(
                     Spacer(Modifier.height(16.dp))
                     CycleList(records)
                 }
+                } // end 充电统计
                 Spacer(Modifier.height(12.dp))
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                GlassButton(
-                    text = "手动补录",
-                    modifier = Modifier.weight(1f),
-                    onClick = onManual
-                )
-                GlassButton(
-                    text = if (session != null) "⏹ 结束充电" else "🔋 开始充电",
-                    modifier = Modifier.weight(1.2f),
-                    primary = true,
-                    onClick = { if (session != null) session?.let { onEnd(it.id) } else onStart() }
-                )
+            // 手机走自动识别（插拔电 / 充电会话），用上方「充电统计 / 耗电统计」切换；
+            // 手表等没有本机读数的设备仍保留手动补录和手动开始充电。
+            if (!isPhone) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    GlassButton(
+                        text = "手动补录",
+                        modifier = Modifier.weight(1f),
+                        onClick = onManual
+                    )
+                    GlassButton(
+                        text = if (session != null) "⏹ 结束充电" else "🔋 开始充电",
+                        modifier = Modifier.weight(1.2f),
+                        primary = true,
+                        onClick = { if (session != null) session?.let { onEnd(it.id) } else onStart() }
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+            } else {
+                Spacer(Modifier.height(8.dp))
             }
-            Spacer(Modifier.height(12.dp))
         }
     }
 
@@ -435,6 +483,8 @@ fun DeviceDetailScreen(
                     onClick = {
                         scope.launch {
                             dao.clearRecords(deviceId)
+                            dao.clearDischargeSamples(deviceId)
+                            dao.clearDischargeRecords(deviceId)
                             dao.deleteDevice(deviceId)
                             showDeleteConfirm = false
                             onBack()
@@ -453,6 +503,7 @@ private fun RecordRow(
     record: BatteryRecord,
     capacityMah: Int,
     healthPercent: Int,
+    chargedMah: Double?,
     onOpenCurve: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -489,13 +540,19 @@ private fun RecordRow(
                     Text(text = extra, color = TextSecondary, fontSize = 10.sp)
                 }
                 val watts = chargeWatts(record, capacityMah, healthPercent)
-                if (watts != null) {
+                val mah = chargedMah?.let { "充入 %.0f mAh".format(it) }
+                if (watts != null || mah != null) {
                     Spacer(Modifier.height(3.dp))
-                    Text(
-                        text = "充电时长 ${formatHours(hoursBetween(record.chargeStartTime, record.chargeEndTime))} · 平均 ${formatWatts(watts)}",
-                        color = AccentCyan,
-                        fontSize = 10.sp
-                    )
+                    val line = buildString {
+                        if (watts != null) {
+                            append("充电时长 ${formatHours(hoursBetween(record.chargeStartTime, record.chargeEndTime))} · 平均 ${formatWatts(watts)}")
+                        }
+                        if (mah != null) {
+                            if (isNotEmpty()) append(" · ")
+                            append(mah)
+                        }
+                    }
+                    Text(text = line, color = AccentCyan, fontSize = 10.sp)
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(
@@ -655,6 +712,25 @@ private fun ChargeCurveDialog(recordId: Long, dao: BatteryDao, onDismiss: () -> 
                 color = TextSecondary,
                 fontSize = 11.sp
             )
+
+            // 充入 mAh：优先电量计首尾差，其次电量计容量 × 电量增幅，最后电流积分
+            if (rec.chargeEndTime > 0) {
+                val mah = if (rec.chargedMah > 0.5) rec.chargedMah else CapacityStats.chargedMah(
+                    samples = samples,
+                    beforePct = rec.beforeBattery,
+                    afterPct = rec.afterBattery,
+                    calibratedFullMah = CapacityStats.gaugeFullFromChargeSamples(samples)
+                )
+                if (mah != null && mah > 0.5) {
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = "本次充入 %.0f mAh".format(mah),
+                        color = AccentCyan,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
 
             Spacer(Modifier.height(12.dp))
 
@@ -823,5 +899,11 @@ private fun CapacityCalibrationCard(
             Spacer(Modifier.height(4.dp))
             Text("设备容量还没填，填上才能算健康度。", color = WarnOrange, fontSize = 10.sp)
         }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "充电统计里的「充入 mAh」与耗电记录里的「耗电 mAh」都按这个电量计容量折算。",
+            color = TextSecondary,
+            fontSize = 10.sp
+        )
     }
 }

@@ -41,17 +41,18 @@ interface BatteryDao {
     @Delete
     suspend fun deleteRecord(record: BatteryRecord)
 
-    /** 结束进行中的充电会话 */
+    /** 结束进行中的充电会话。chargedMah 是本次充入 mAh（容量标定口径） */
     @Query(
         "UPDATE battery_records SET chargeEndTime = :endTime, battery = :afterBattery, " +
-            "endTempC = :endTempC, endWatts = :endWatts WHERE id = :id"
+            "endTempC = :endTempC, endWatts = :endWatts, chargedMah = :chargedMah WHERE id = :id"
     )
     suspend fun finishSession(
         id: Long,
         endTime: Long,
         afterBattery: Int,
         endTempC: Double = 0.0,
-        endWatts: Double = 0.0
+        endWatts: Double = 0.0,
+        chargedMah: Double = 0.0
     )
 
     @Query("SELECT * FROM battery_records WHERE deviceId = :deviceId AND chargeEndTime = 0 ORDER BY chargeStartTime DESC LIMIT 1")
@@ -104,4 +105,88 @@ interface BatteryDao {
 
     @Query("DELETE FROM battery_records WHERE deviceId = :deviceId")
     suspend fun clearRecords(deviceId: Long)
+
+    // ================= 耗电统计（discharge_*） =================
+
+    @Insert
+    suspend fun insertDischargeRecord(record: DischargeRecord): Long
+
+    @Insert
+    suspend fun insertDischargeSample(sample: DischargeSample)
+
+    @Insert
+    suspend fun insertDischargeSamples(samples: List<DischargeSample>)
+
+    @Query("SELECT * FROM discharge_records WHERE deviceId = :deviceId AND endTime = 0 ORDER BY startTime DESC LIMIT 1")
+    suspend fun activeDischarge(deviceId: Long): DischargeRecord?
+
+    @Query("SELECT * FROM discharge_records WHERE deviceId = :deviceId ORDER BY startTime DESC")
+    fun dischargeRecordsOf(deviceId: Long): Flow<List<DischargeRecord>>
+
+    @Query("SELECT * FROM discharge_records ORDER BY id ASC")
+    suspend fun allDischargeRecordsOnce(): List<DischargeRecord>
+
+    /** 每 10 秒采一次，用来累计亮屏时长 */
+    @Query("SELECT * FROM discharge_samples WHERE sessionId = :sessionId ORDER BY ts DESC LIMIT 1")
+    suspend fun lastDischargeSample(sessionId: Long): DischargeSample?
+
+    @Query("SELECT * FROM discharge_samples WHERE sessionId = :sessionId ORDER BY ts ASC")
+    suspend fun dischargeSamplesOf(sessionId: Long): List<DischargeSample>
+
+    @Query("SELECT * FROM discharge_samples WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to ORDER BY ts ASC")
+    suspend fun dischargeSamplesBetween(deviceId: Long, from: Long, to: Long): List<DischargeSample>
+
+    @Query("SELECT * FROM charge_samples WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to ORDER BY ts ASC")
+    suspend fun chargeSamplesBetween(deviceId: Long, from: Long, to: Long): List<ChargeSample>
+
+    @Query(
+        "UPDATE discharge_records SET endPercent = :percent, avgWatts = :avgWatts, peakWatts = :peakWatts, " +
+            "drainedMah = :drainedMah, screenOnSec = :screenOnSec, startCounterUAh = :startCounterUAh, " +
+            "sampleCount = :sampleCount WHERE id = :id"
+    )
+    suspend fun updateDischargeProgress(
+        id: Long,
+        percent: Int,
+        avgWatts: Double,
+        peakWatts: Double,
+        drainedMah: Double,
+        screenOnSec: Long,
+        startCounterUAh: Long,
+        sampleCount: Int
+    )
+
+    @Query(
+        "UPDATE discharge_records SET endTime = :endTime, endPercent = :percent, avgWatts = :avgWatts, " +
+            "peakWatts = :peakWatts, drainedMah = :drainedMah, screenOnSec = :screenOnSec, " +
+            "sampleCount = :sampleCount WHERE id = :id"
+    )
+    suspend fun finishDischarge(
+        id: Long,
+        endTime: Long,
+        percent: Int,
+        avgWatts: Double,
+        peakWatts: Double,
+        drainedMah: Double,
+        screenOnSec: Long,
+        sampleCount: Int
+    )
+
+    @Query("DELETE FROM discharge_samples WHERE sessionId = :sessionId")
+    suspend fun deleteDischargeSamples(sessionId: Long)
+
+    @Query("DELETE FROM discharge_records WHERE id = :id")
+    suspend fun deleteDischargeRecord(id: Long)
+
+    @Query("DELETE FROM discharge_samples WHERE deviceId = :deviceId")
+    suspend fun clearDischargeSamples(deviceId: Long)
+
+    @Query("DELETE FROM discharge_records WHERE deviceId = :deviceId")
+    suspend fun clearDischargeRecords(deviceId: Long)
+
+    /** 耗电采样点 10 秒一个，只保留最近两周，记录本身的汇总值不动 */
+    @Query(
+        "DELETE FROM discharge_samples WHERE sessionId IN " +
+            "(SELECT id FROM discharge_records WHERE endTime > 0 AND endTime < :before)"
+    )
+    suspend fun pruneDischargeSamplesBefore(before: Long)
 }

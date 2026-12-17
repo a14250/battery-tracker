@@ -9,7 +9,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.os.BatteryManager
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -20,7 +19,6 @@ import androidx.core.content.ContextCompat
 import com.battery.tracker.BatteryApp
 import com.battery.tracker.MainActivity
 import com.battery.tracker.R
-import com.battery.tracker.receiver.ChargingReceiver
 import com.battery.tracker.util.avgChargeWatts
 import com.battery.tracker.util.batteryWh
 import com.battery.tracker.util.DeviceBattery
@@ -28,15 +26,24 @@ import com.battery.tracker.util.formatWattsSigned
 import com.battery.tracker.util.formatWattsValue
 import com.battery.tracker.util.WatcherPrefs
 import com.battery.tracker.util.readBatteryOnce
+import com.battery.tracker.util.readFrom
 import com.battery.tracker.data.ChargeSample
+import com.battery.tracker.data.BatteryDao
+import com.battery.tracker.data.Device
+import com.battery.tracker.util.CapacityCalibration
+import com.battery.tracker.util.CapacityStats
+import com.battery.tracker.util.DischargeManager
+import com.battery.tracker.util.ScreenState
 import com.battery.tracker.util.reconcileWithSystem
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -47,7 +54,7 @@ class ChargeWatcherService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val handler = Handler(Looper.getMainLooper())
 
-    private var plugReceiver: ChargingReceiver? = null
+    private var plugReceiver: BroadcastReceiver? = null
     private var batteryReceiver: BroadcastReceiver? = null
 
     private var percent: Int = -1
@@ -57,37 +64,84 @@ class ChargeWatcherService : Service() {
     private var tempC: Double? = null
     private var watts: Double? = null
 
-    /** 上一次采样的秒级时间戳，保证同一秒内不重复落库 */
+    /** 上一次采样落库的秒级时间戳（充电每秒一点，同一秒内不重复落库） */
     private var lastSampleSecond = 0L
 
     /** 通知刷新节流时间戳；插拔状态切换时强制刷新 */
     private var lastNotifyAt = 0L
-    private var tickCount = 0
+
+    /** 采样协程的唤醒信号：插拔电 / 电池广播到来时提前叫醒，切模式不用等轮询间隔 */
+    private val wakeSignal = Channel<Unit>(Channel.CONFLATED)
+
+    /** 最近一次电池广播（含电压、温度、电量），采样时直接复用，省掉每秒一次 sticky 广播注册 */
+    @Volatile private var latestBatteryIntent: Intent? = null
+
+    private var sampleJob: Job? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wakeAcquiredAt = 0L
+    private var deviceIdCache = 0L
+    private var cachedDevice: Device? = null
+    private var cachedDeviceAt = 0L
+    private var lastDischargeSampleAt = 0L
+
+    /** 已经给哪条充电会话收尾过耗电记录（避免充电期间每秒查一遍耗电表） */
+    private var endedDischargeForSession = 0L
+
+    /** 插着电但会话还没建出来时的秒级重试次数 */
+    private var pluggedNoSessionTicks = 0
+
+    private var uiTickCount = 0
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
         createChannel()
 
+        // 插拔电：只负责叫醒采样协程（会话的开始 / 结束由 Application 里的 ChargingReceiver 处理）
         val plugFilter = IntentFilter().apply {
             addAction(Intent.ACTION_POWER_CONNECTED)
             addAction(Intent.ACTION_POWER_DISCONNECTED)
         }
-        val r = ChargingReceiver()
+        val r = object : BroadcastReceiver() {
+            override fun onReceive(c: Context?, intent: Intent?) {
+                wakeSignal.trySend(Unit)
+                scope.launch {
+                    val s = readLatestBattery()
+                    handler.post { applyBattery(s) }
+                }
+            }
+        }
         plugReceiver = r
         ContextCompat.registerReceiver(this, r, plugFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
 
-        // 监听电量变化，通知栏实时刷新
+        // 监听电量变化，通知栏实时刷新；同时缓存这一份广播给采样复用
         val batteryFilter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
         val br = object : BroadcastReceiver() {
             override fun onReceive(c: Context?, intent: Intent?) {
-                applyBattery(readBatteryOnce(this@ChargeWatcherService))
+                if (intent == null) return
+                latestBatteryIntent = intent
+                scope.launch {
+                    val fresh = readFrom(this@ChargeWatcherService, intent)
+                    handler.post { applyBattery(fresh) }
+                    wakeSignal.trySend(Unit)
+                }
             }
         }
         batteryReceiver = br
         ContextCompat.registerReceiver(this, br, batteryFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
 
         // 回到服务时的兜底读一次
-        applyBattery(readBatteryOnce(this))
+        val sticky = try {
+            registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        } catch (_: Throwable) {
+            null
+        }
+        if (sticky != null) {
+            latestBatteryIntent = sticky
+            applyBattery(readFrom(this, sticky))
+        } else {
+            applyBattery(readBatteryOnce(this))
+        }
 
         scope.launch {
             try {
@@ -98,40 +152,35 @@ class ChargeWatcherService : Service() {
             // 每秒一点的采样表长期会变大：顺手清理 60 天前的历史会话采样点
             try {
                 val app = applicationContext as? BatteryApp
-                app?.db?.dao()?.pruneSamplesBefore(System.currentTimeMillis() - 60L * 24 * 3_600_000L)
+                val dao = app?.db?.dao()
+                dao?.pruneSamplesBefore(System.currentTimeMillis() - 60L * 24 * 3_600_000L)
+                // 耗电采样 10 秒一个，只留最近 14 天（记录本身的汇总值不动）
+                dao?.pruneDischargeSamplesBefore(System.currentTimeMillis() - 14L * 24 * 3_600_000L)
             } catch (_: Exception) {
             }
         }
 
         startSampling()
-        handler.postDelayed(ticker, 1_000L)
     }
 
     /**
-     * 采样协程：跑在 IO 线程，1 秒一拍；只要数据库里还有进行中的充电会话就一直采，
-     * 锁屏、切到后台也照采（配合 CPU 唤醒锁）。
+     * 采样协程（自适应节奏，精度与原版一致）：
+     * - 充电中：严格每秒一个充电采样点，持 CPU 唤醒锁（锁屏照采）；
+     * - 未充电：每 10 秒一个耗电采样点，不持唤醒锁（跟随系统休眠，熄屏睡过去就等下次系统唤醒，不补点不编数）。
+     * 中间插拔电 / 电池广播会通过 [wakeSignal] 立即打断等待，模式切换不延迟。
      */
-    private var sampleJob: Job? = null
-    private var sampleMisses = 0
-    private var wakeLock: PowerManager.WakeLock? = null
-    private var deviceIdCache = 0L
-
     private fun startSampling() {
         if (sampleJob?.isActive == true) return
-        sampleMisses = 0
         sampleJob = scope.launch {
-            var next = SystemClock.elapsedRealtime()
             try {
                 while (isActive) {
-                    try {
+                    val waitMs = try {
                         sampleTick()
                     } catch (_: Exception) {
+                        IDLE_SAMPLE_INTERVAL_MS
                     }
-                    next += 1_000L
-                    val now = SystemClock.elapsedRealtime()
-                    // 落后一拍就重置基准，不回头补采（补采的也不是同一时刻的读数）
-                    if (now > next) next = now
-                    delay((next - now).coerceAtLeast(0L))
+                    // 等待下一拍；期间来了插拔电 / 电池广播就提前醒来
+                    withTimeoutOrNull(waitMs) { wakeSignal.receive() }
                 }
             } finally {
                 releaseWake()
@@ -139,62 +188,125 @@ class ChargeWatcherService : Service() {
         }
     }
 
-    /**
-     * 采一拍：是否采样以「数据库里有没有进行中的充电会话」为准，不看 EXTRA_PLUGGED。
-     * 部分机型充电中会周期性把 plugged 报成 0（温控暂停），按 plugged 判断会大量漏采。
-     */
-    private suspend fun sampleTick() {
-        val app = applicationContext as? BatteryApp ?: return
+    /** 返回距离下一拍要等多久（毫秒） */
+    private suspend fun sampleTick(): Long {
+        val app = applicationContext as? BatteryApp ?: return IDLE_SAMPLE_INTERVAL_MS
         val dao = app.db.dao()
-        val device = currentPhoneDevice(dao) ?: return
+        val device = currentPhoneDevice(dao) ?: return IDLE_SAMPLE_INTERVAL_MS
         val session = dao.activeSession(device.id)
-        if (session == null) {
-            sampleMisses++
-            // 连续 5 秒没有会话说，说明确实拔电或已手动结束，停掉采样
-            if (sampleMisses >= 5) {
-                sampleJob?.cancel()
-                sampleJob = null
+
+        if (session != null) {
+            pluggedNoSessionTicks = 0
+            // 刚进入充电会话：把进行中的耗电记录收尾（只做一次，不在充电期间每秒查）
+            if (endedDischargeForSession != session.id) {
+                lastDischargeSampleAt = 0L
+                endDischargeIfAny(dao, device)
+                endedDischargeForSession = session.id
             }
-            return
-        }
-        sampleMisses = 0
-
-        // 先持锁再查询：插电那一刻就把 CPU 唤醒锁拿到，锁屏后计时器不被挂起
-        if (wakeLock?.isHeld != true) acquireWake()
-
-        val ts = System.currentTimeMillis()
-        val second = ts / 1000L
-        if (second == lastSampleSecond) return
-        lastSampleSecond = second
-
-        val s = readBatteryOnce(this)
-        dao.insertSample(
-            ChargeSample(
-                sessionId = session.id,
-                deviceId = device.id,
-                ts = ts,
-                percent = if (s.percent >= 0) s.percent else session.beforeBattery,
-                watts = s.watts ?: 0.0,
-                tempC = s.tempC ?: 0.0,
-                currentA = s.currentA ?: 0.0,
-                chargeCounterUAh = s.chargeCounterUAh ?: 0L
+            ensureWakeHeld()
+            val ts = System.currentTimeMillis()
+            val second = ts / 1000L
+            if (second == lastSampleSecond) return CHARGE_SAMPLE_INTERVAL_MS
+            lastSampleSecond = second
+            val s = readLatestBattery()
+            dao.insertSample(
+                ChargeSample(
+                    sessionId = session.id,
+                    deviceId = device.id,
+                    ts = ts,
+                    percent = if (s.percent >= 0) s.percent else session.beforeBattery,
+                    watts = s.watts ?: 0.0,
+                    tempC = s.tempC ?: 0.0,
+                    currentA = s.currentA ?: 0.0,
+                    chargeCounterUAh = s.chargeCounterUAh ?: 0L
+                )
             )
-        )
-        // 拿 CPU 唤醒锁，锁屏后系统的延时任务不会被挂起（30 分钟自动过期，每拍续期）
-        if (wakeLock?.isHeld != true) acquireWake()
+            return CHARGE_SAMPLE_INTERVAL_MS
+        }
+
+        // 没在充电：松掉充电采样用的唤醒锁
+        endedDischargeForSession = 0L
+        if (wakeLock != null) releaseWake()
+
+        val s = readLatestBattery()
+        if (!s.available) return IDLE_SAMPLE_INTERVAL_MS
+        val now = System.currentTimeMillis()
+        val active = dao.activeDischarge(device.id)
+
+        if (s.charging || s.plugged) {
+            // 插着电但充电会话还没建出来（去抖窗口里）：不开耗电统计，有残留就收尾。
+            // 刚拔电那一瞬缓存的电池广播可能还是「插着」，所以刚开始不到 3 秒的耗电记录绝不当残留收掉
+            if (active != null && now - active.startTime >= 3_000L) {
+                DischargeManager.end(dao, active, s.percent, now, fullCapacityOf(device, s))
+            }
+            // 前 10 秒按 1 秒重试等会话建立，之后回到 10 秒，避免一直插着却没会话时每秒空转
+            pluggedNoSessionTicks++
+            return if (pluggedNoSessionTicks <= 10) CHARGE_SAMPLE_INTERVAL_MS else IDLE_SAMPLE_INTERVAL_MS
+        }
+        pluggedNoSessionTicks = 0
+
+        val rec = if (active != null) active else {
+            lastDischargeSampleAt = 0L
+            DischargeManager.start(dao, device.id, s.percent, now, s.chargeCounterUAh)
+        }
+        if (now - lastDischargeSampleAt >= DISCHARGE_SAMPLE_INTERVAL_MS) {
+            lastDischargeSampleAt = now
+            DischargeManager.sample(dao, rec, s, now, ScreenState.isScreenOnUnlocked(this))
+        }
+        val remain = DISCHARGE_SAMPLE_INTERVAL_MS - (now - lastDischargeSampleAt)
+        return remain.coerceIn(1_000L, DISCHARGE_SAMPLE_INTERVAL_MS)
     }
 
-    private suspend fun currentPhoneDevice(dao: com.battery.tracker.data.BatteryDao): com.battery.tracker.data.Device? {
-        if (deviceIdCache != 0L) {
-            val cached = dao.deviceById(deviceIdCache)
-            if (cached != null) return cached
-        }
-        val d = dao.phoneDevicesOnce().firstOrNull() ?: return null
+    /**
+     * 取一份实时电池读数：优先复用最近一次电池广播（和 sticky 广播本来就是同一份数据），
+     * 省掉每秒 registerReceiver(null, …) 的跨进程调用；电流 / 电量计仍然实时走 BatteryManager。
+     */
+    private fun readLatestBattery(): DeviceBattery {
+        val intent = latestBatteryIntent
+        return if (intent != null) {
+            try {
+                readFrom(this, intent)
+            } catch (_: Throwable) {
+                readBatteryOnce(this)
+            }
+        } else readBatteryOnce(this)
+    }
+
+    /** 电量计口径的满电容量（标定用），给耗电收尾折算 mAh */
+    private fun fullCapacityOf(device: Device, s: DeviceBattery): Double? =
+        CapacityStats.effectiveFullMah(
+            device.capacityMah, device.healthPercent,
+            CapacityCalibration.instantFullMah(s.chargeCounterUAh, s.percent), null
+        )
+
+    private suspend fun endDischargeIfAny(dao: BatteryDao, device: Device) {
+        val active = dao.activeDischarge(device.id) ?: return
+        val s = readLatestBattery()
+        DischargeManager.end(
+            dao, active,
+            if (s.available) s.percent else active.startPercent,
+            System.currentTimeMillis(),
+            fullCapacityOf(device, s)
+        )
+    }
+
+    /** 设备参数缓存 60 秒：充电每秒一拍也不用每秒查一次设备表 */
+    private suspend fun currentPhoneDevice(dao: BatteryDao): Device? {
+        val now = SystemClock.elapsedRealtime()
+        cachedDevice?.let { if (now - cachedDeviceAt < DEVICE_CACHE_MS) return it }
+        val d = if (deviceIdCache != 0L) {
+            dao.deviceById(deviceIdCache) ?: dao.phoneDevicesOnce().firstOrNull()
+        } else {
+            dao.phoneDevicesOnce().firstOrNull()
+        } ?: return cachedDevice
         deviceIdCache = d.id
+        cachedDevice = d
+        cachedDeviceAt = now
         return d
     }
 
-    private fun acquireWake() {
+    /** 持充电采样唤醒锁：30 分钟超时，每 15 分钟续期一次，长时间充电也不会中途失效 */
+    private fun ensureWakeHeld() {
         try {
             val pm = getSystemService(PowerManager::class.java) ?: return
             val lock = wakeLock ?: pm.newWakeLock(
@@ -204,7 +316,11 @@ class ChargeWatcherService : Service() {
                 setReferenceCounted(false)
                 wakeLock = this
             }
-            lock.acquire(30L * 60 * 1000)
+            val now = SystemClock.elapsedRealtime()
+            if (!lock.isHeld || now - wakeAcquiredAt >= WAKE_RENEW_MS) {
+                lock.acquire(WAKE_TIMEOUT_MS)
+                wakeAcquiredAt = now
+            }
         } catch (_: Exception) {
         }
     }
@@ -215,24 +331,25 @@ class ChargeWatcherService : Service() {
         } catch (_: Exception) {
         }
         wakeLock = null
+        wakeAcquiredAt = 0L
     }
 
-    private val ticker = object : Runnable {
+    /** 充电期间每 30 秒刷新一次通知栏；不充电时完全停掉，不再每秒空转主线程 */
+    private val chargeUiTicker = object : Runnable {
         override fun run() {
-            tickCount++
+            if (!plugged) return
             scope.launch {
-                // 预计充满时间每 30 秒重算一次即可，不必每秒查库
-                if (tickCount % 30 == 0) refreshEstimate()
-                val fresh = readBatteryOnce(this@ChargeWatcherService)
-                handler.post { applyBattery(fresh) }
+                val fresh = readLatestBattery()
+                uiTickCount++
+                // 预计充满时间每 60 秒重算一次就够
+                if (uiTickCount % 2 == 0) refreshEstimate()
+                handler.post { applyBattery(fresh, forceNotify = true) }
             }
-            // 插着电就保证采样协程在跑；协程自己会在会话结束后停掉
-            if (plugged) startSampling()
-            handler.postDelayed(this, 1_000L)
+            handler.postDelayed(this, CHARGE_UI_INTERVAL_MS)
         }
     }
 
-    private fun applyBattery(state: DeviceBattery) {
+    private fun applyBattery(state: DeviceBattery, forceNotify: Boolean = false) {
         val pct = state.percent
         val isPlugged = state.plugged
         val flipped = isPlugged != plugged
@@ -241,17 +358,21 @@ class ChargeWatcherService : Service() {
         percent = pct
         if (isPlugged && !plugged) {
             chargeStartAt = System.currentTimeMillis()
-            acquireWake()
-            startSampling()
+            ensureWakeHeld()
+            wakeSignal.trySend(Unit)
+            handler.removeCallbacks(chargeUiTicker)
+            handler.postDelayed(chargeUiTicker, CHARGE_UI_INTERVAL_MS)
         } else if (!isPlugged) {
             chargeStartAt = 0L
             estFullAt = 0L
+            handler.removeCallbacks(chargeUiTicker)
+            wakeSignal.trySend(Unit)
         }
         plugged = isPlugged
         if (plugged && chargeStartAt == 0L) chargeStartAt = System.currentTimeMillis()
-        pushNotification(force = flipped)
+        pushNotification(force = flipped || forceNotify)
         // 插拔瞬间重算预计充满时间
-        if (plugged) scope.launch { refreshEstimate() }
+        if (plugged && flipped) scope.launch { refreshEstimate() }
     }
 
     /** 用历史平均充电功率估算充满时间，没有容量数据就不显示 */
@@ -259,7 +380,7 @@ class ChargeWatcherService : Service() {
         try {
             val app = applicationContext as? BatteryApp ?: return
             val dao = app.db.dao()
-            val phone = dao.phoneDevicesOnce().firstOrNull() ?: return
+            val phone = cachedDevice ?: dao.phoneDevicesOnce().firstOrNull() ?: return
             val records = dao.recordsOnce()
             val watts = avgChargeWatts(records, phone.capacityMah, phone.healthPercent) ?: return
             if (percent !in 1..99) return
@@ -348,6 +469,7 @@ class ChargeWatcherService : Service() {
             .build()
 
     override fun onDestroy() {
+        if (instance === this) instance = null
         sampleJob?.cancel()
         sampleJob = null
         releaseWake()
@@ -356,6 +478,7 @@ class ChargeWatcherService : Service() {
         batteryReceiver?.let { try { unregisterReceiver(it) } catch (_: Exception) { } }
         plugReceiver = null
         batteryReceiver = null
+        scope.cancel()
         super.onDestroy()
     }
 
@@ -391,5 +514,24 @@ class ChargeWatcherService : Service() {
     companion object {
         const val CHANNEL_ID = "charge_watch"
         const val NOTIFICATION_ID = 1001
+        /** 耗电采样间隔：10 秒一个点（电量计 / 百分比变化慢，10 秒足够，又不会太占库） */
+        const val DISCHARGE_SAMPLE_INTERVAL_MS = 10_000L
+        /** 充电采样间隔：1 秒一个点，保持原有精度 */
+        private const val CHARGE_SAMPLE_INTERVAL_MS = 1_000L
+        private const val IDLE_SAMPLE_INTERVAL_MS = 10_000L
+        private const val CHARGE_UI_INTERVAL_MS = 30_000L
+        private const val WAKE_TIMEOUT_MS = 30L * 60 * 1000
+        private const val WAKE_RENEW_MS = 15L * 60 * 1000
+        private const val DEVICE_CACHE_MS = 60_000L
+
+        @Volatile private var instance: ChargeWatcherService? = null
+
+        /** 会话状态有变化（插拔电）时叫醒采样协程，不用等轮询间隔 */
+        fun poke() {
+            try {
+                instance?.wakeSignal?.trySend(Unit)
+            } catch (_: Exception) {
+            }
+        }
     }
 }

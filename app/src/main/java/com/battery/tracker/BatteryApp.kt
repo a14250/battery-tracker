@@ -12,6 +12,7 @@ import com.battery.tracker.data.MIGRATION_3_4
 import com.battery.tracker.data.MIGRATION_4_5
 import com.battery.tracker.data.MIGRATION_5_6
 import com.battery.tracker.data.MIGRATION_6_7
+import com.battery.tracker.data.MIGRATION_7_8
 import com.battery.tracker.receiver.ChargingReceiver
 import com.battery.tracker.util.WatcherPrefs
 
@@ -19,7 +20,7 @@ class BatteryApp : Application() {
 
     val db: AppDatabase by lazy {
         Room.databaseBuilder(this, AppDatabase::class.java, "battery_tracker.db")
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
             .fallbackToDestructiveMigration()
             .build()
     }

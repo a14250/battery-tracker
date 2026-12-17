@@ -58,9 +58,50 @@ val MIGRATION_3_4 = object : Migration(3, 4) {
     }
 }
 
+/**
+ * v8：新增耗电统计（discharge_records + discharge_samples），
+ * 充电记录补一列 chargedMah（充入 mAh，按容量标定口径写入）。
+ */
+val MIGRATION_7_8 = object : Migration(7, 8) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE battery_records ADD COLUMN chargedMah REAL NOT NULL DEFAULT 0")
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS discharge_records (" +
+                "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                "deviceId INTEGER NOT NULL, " +
+                "startTime INTEGER NOT NULL, " +
+                "endTime INTEGER NOT NULL, " +
+                "startPercent INTEGER NOT NULL, " +
+                "endPercent INTEGER NOT NULL, " +
+                "avgWatts REAL NOT NULL, " +
+                "peakWatts REAL NOT NULL, " +
+                "drainedMah REAL NOT NULL, " +
+                "screenOnSec INTEGER NOT NULL, " +
+                "startCounterUAh INTEGER NOT NULL, " +
+                "sampleCount INTEGER NOT NULL)"
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_discharge_records_deviceId ON discharge_records (deviceId)")
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS discharge_samples (" +
+                "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                "sessionId INTEGER NOT NULL, " +
+                "deviceId INTEGER NOT NULL, " +
+                "ts INTEGER NOT NULL, " +
+                "percent INTEGER NOT NULL, " +
+                "watts REAL NOT NULL, " +
+                "tempC REAL NOT NULL, " +
+                "currentA REAL NOT NULL, " +
+                "chargeCounterUAh INTEGER NOT NULL, " +
+                "screenOn INTEGER NOT NULL)"
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_discharge_samples_sessionId ON discharge_samples (sessionId)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_discharge_samples_ts ON discharge_samples (ts)")
+    }
+}
+
 @Database(
-    entities = [Device::class, BatteryRecord::class, ChargeSample::class],
-    version = 7,
+    entities = [Device::class, BatteryRecord::class, ChargeSample::class, DischargeRecord::class, DischargeSample::class],
+    version = 8,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {

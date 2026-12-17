@@ -108,6 +108,27 @@ object SensorDiagnostics {
             }
         }
 
+        // ---- 屏幕 / 解锁状态：亮屏使用时间靠它识别 ----
+        sb.append("\n【屏幕与解锁状态（亮屏使用时间测试）】\n")
+        val pm = ScreenState.powerManager(context)
+        val km = ScreenState.keyguardManager(context)
+        sb.append("PowerManager.isInteractive  = ")
+            .append(if (pm == null) "取不到 PowerManager" else pm.isInteractive.toString()).append('\n')
+        sb.append("Keyguard.isKeyguardLocked   = ")
+            .append(if (km == null) "取不到 KeyguardManager" else km.isKeyguardLocked.toString()).append('\n')
+        sb.append("Keyguard.isDeviceLocked     = ")
+            .append(if (km == null) "取不到 KeyguardManager" else km.isDeviceLocked.toString()).append('\n')
+        sb.append("判定                        = ")
+            .append(
+                when {
+                    !ScreenState.isSupported(context) -> "本机缺少系统服务，无法统计亮屏时长"
+                    ScreenState.isScreenOnUnlocked(context) -> "亮屏且已解锁（此刻会计入亮屏使用）"
+                    ScreenState.isInteractive(context) -> "亮屏但仍在锁屏（不计入亮屏使用）"
+                    else -> "熄屏（不计入亮屏使用）"
+                }
+            ).append('\n')
+        sb.append("说明：耗电采样时只要判定为「亮屏且已解锁」，这一段就累计为亮屏使用时间。\n")
+
         // ---- 结论：App 最终算出来的值 ----
         sb.append("\n【App 解析结果】\n")
         val once = readBatteryOnce(context)
@@ -117,6 +138,8 @@ object SensorDiagnostics {
         sb.append("电流     = ").append(render(once.currentA, "A", 3)).append('\n')
         sb.append("功率     = ").append(render(once.watts, "W", 2)).append('\n')
         sb.append("温度     = ").append(render(once.tempC, "℃", 1)).append('\n')
+        sb.append("亮屏解锁 = ").append(if (ScreenState.isScreenOnUnlocked(context)) "是" else "否")
+            .append("（可识别=").append(ScreenState.isSupported(context)).append("）\n")
         sb.append("\n如果上面三路里有值、结论却是「读不到」，把这份报告发出来即可定位。")
 
         return sb.toString()

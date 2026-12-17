@@ -7,6 +7,9 @@ import android.content.IntentFilter
 import android.os.BatteryManager
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -15,7 +18,10 @@ import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -253,33 +259,61 @@ fun readFrom(context: Context, intent: Intent?): DeviceBattery {
     )
 }
 
+/**
+ * 界面实时电池状态：只在前台可见（STARTED）时每秒读一次。
+ * App 切到后台就注销广播、停掉 1 秒轮询，不在后台空转 CPU；回到前台立即恢复。
+ */
 @Composable
 fun rememberDeviceBattery(): DeviceBattery {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var state by remember { mutableStateOf(readBatteryOnce(context)) }
-    DisposableEffect(Unit) {
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(c: Context?, intent: Intent?) {
-                state = readFrom(context, intent)
-            }
-        }
-        val sticky = context.registerReceiver(receiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        if (sticky != null) state = readFrom(context, sticky)
-        // 功耗是瞬时值，1 秒刷新一次
+    DisposableEffect(lifecycleOwner) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-        val job = scope.launch {
-            while (true) {
-                delay(1000L)
-                val cur = state
-                // 每秒完整读一次（含电池广播里的电压），读文件放 IO，别占主线程
-                val fresh = withContext(Dispatchers.IO) { readBatteryOnce(context) }
-                // data class 相等时不会触发重组
-                if (fresh != cur) state = fresh
+        var receiver: BroadcastReceiver? = null
+        var job: Job? = null
+
+        fun start() {
+            if (receiver == null) {
+                val r = object : BroadcastReceiver() {
+                    override fun onReceive(c: Context?, intent: Intent?) {
+                        if (intent != null) state = readFrom(context, intent)
+                    }
+                }
+                val sticky = context.registerReceiver(r, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                if (sticky != null) state = readFrom(context, sticky)
+                receiver = r
+            }
+            if (job?.isActive != true) {
+                job = scope.launch {
+                    while (isActive) {
+                        delay(1000L)
+                        val cur = state
+                        // 每秒完整读一次（功耗是瞬时值），读文件放 IO，别占主线程
+                        val fresh = withContext(Dispatchers.IO) { readBatteryOnce(context) }
+                        // data class 相等时不会触发重组
+                        if (fresh != cur) state = fresh
+                    }
+                }
             }
         }
+
+        fun stop() {
+            job?.cancel()
+            job = null
+            receiver?.let { try { context.unregisterReceiver(it) } catch (_: Throwable) { } }
+            receiver = null
+        }
+
+        val observer = LifecycleEventObserver { _, _ ->
+            if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) start() else stop()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) start()
         onDispose {
-            job.cancel()
-            context.unregisterReceiver(receiver)
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            stop()
+            scope.cancel()
         }
     }
     return state
