@@ -14,6 +14,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
@@ -173,10 +174,12 @@ fun GlassLineChart(
 
         segments.forEach { seg ->
             if (seg.size >= 2) {
+                // 单调三次样条平滑，避免逐点折线的锯齿
+                val line = smoothLinePath(seg)
                 val fill = Path()
-                fill.moveTo(seg.first().x, baseline)
-                seg.forEach { fill.lineTo(it.x, it.y) }
+                fill.addPath(line)
                 fill.lineTo(seg.last().x, baseline)
+                fill.lineTo(seg.first().x, baseline)
                 fill.close()
                 drawPath(
                     path = fill,
@@ -184,11 +187,11 @@ fun GlassLineChart(
                         listOf(accent.copy(alpha = 0.30f), accent.copy(alpha = 0.03f))
                     )
                 )
-
-                val line = Path()
-                line.moveTo(seg.first().x, seg.first().y)
-                seg.drop(1).forEach { line.lineTo(it.x, it.y) }
-                drawPath(path = line, color = accent, style = Stroke(width = 3f, cap = StrokeCap.Round))
+                drawPath(
+                    path = line,
+                    color = accent,
+                    style = Stroke(width = 3f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
             } else {
                 // 孤立点：画个小圆，提示这里只有一条读数
                 drawCircle(color = accent, radius = 2.5f, center = seg.first())

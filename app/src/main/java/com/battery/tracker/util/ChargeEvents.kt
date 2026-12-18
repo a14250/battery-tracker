@@ -15,8 +15,9 @@ suspend fun handlePlugEvent(context: Context, connected: Boolean) {
     val now = System.currentTimeMillis()
     dao.phoneDevicesOnce().forEach { device ->
         val fullMah = CapacityStats.effectiveFullMah(
-            device.capacityMah, device.healthPercent,
-            CapacityCalibration.instantFullMah(battery.chargeCounterUAh, battery.percent), null
+            device.capacityMah,
+            CapacityCalibration.instantFullMah(battery.chargeCounterUAh, battery.percent),
+            null
         )
         if (connected) {
             // 插电：耗电统计静默收尾，再开始充电会话

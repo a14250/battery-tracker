@@ -171,21 +171,24 @@ fun parts(ts: Long): IntArray {
 /** 锂电池标称电压，用于 mAh → Wh 换算 */
 const val CELL_NOMINAL_VOLTAGE = 3.85
 
-/** 电池实际能量（Wh）：容量 × 健康度 × 标称电压 */
-fun batteryWh(capacityMah: Int, healthPercent: Int): Double {
-    if (capacityMah <= 0) return 0.0
-    val health = healthPercent.coerceIn(1, 100) / 100.0
-    return capacityMah * CELL_NOMINAL_VOLTAGE / 1000.0 * health
+/**
+ * 电池实际能量（Wh）：可用容量 × 标称电压。
+ * 容量用容量标定出的综合容量（没有标定时退回用户填写的标称容量），
+ * v1.32 起不再乘用户手填的健康度 —— 健康度改为标定结果，不参与功率计算。
+ */
+fun batteryWh(effectiveMah: Double): Double {
+    if (effectiveMah <= 0.0) return 0.0
+    return effectiveMah * CELL_NOMINAL_VOLTAGE / 1000.0
 }
 
 /** 单次充电的平均功率（W）：补充能量 ÷ 充电时长 */
-fun chargeWatts(record: BatteryRecord, capacityMah: Int, healthPercent: Int): Double? {
+fun chargeWatts(record: BatteryRecord, effectiveMah: Double): Double? {
     if (record.chargeStartTime <= 0 || record.chargeEndTime <= record.chargeStartTime) return null
     val hours = hoursBetween(record.chargeStartTime, record.chargeEndTime)
     if (hours < 0.02) return null
     val delta = record.afterBattery - record.beforeBattery
     if (delta <= 0) return null
-    val wh = batteryWh(capacityMah, healthPercent) * delta / 100.0
+    val wh = batteryWh(effectiveMah) * delta / 100.0
     if (wh <= 0.0) return null
     val watts = wh / hours
     if (watts <= 0.0 || watts > 500.0) return null
@@ -193,7 +196,7 @@ fun chargeWatts(record: BatteryRecord, capacityMah: Int, healthPercent: Int): Do
 }
 
 /** 所有已完成记录的平均充电功率（按充电时长加权） */
-fun avgChargeWatts(records: List<BatteryRecord>, capacityMah: Int, healthPercent: Int): Double? {
+fun avgChargeWatts(records: List<BatteryRecord>, effectiveMah: Double): Double? {
     var totalWh = 0.0
     var totalHours = 0.0
     records.forEach { r ->
@@ -202,7 +205,7 @@ fun avgChargeWatts(records: List<BatteryRecord>, capacityMah: Int, healthPercent
         if (hours < 0.02) return@forEach
         val delta = r.afterBattery - r.beforeBattery
         if (delta <= 0) return@forEach
-        val wh = batteryWh(capacityMah, healthPercent) * delta / 100.0
+        val wh = batteryWh(effectiveMah) * delta / 100.0
         if (wh <= 0.0) return@forEach
         totalWh += wh
         totalHours += hours

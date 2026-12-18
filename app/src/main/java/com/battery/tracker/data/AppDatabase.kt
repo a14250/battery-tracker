@@ -99,9 +99,19 @@ val MIGRATION_7_8 = object : Migration(7, 8) {
     }
 }
 
+/**
+ * v9：设备支持自定义图标（默认图标库 key + 用户导入图标文件名），并新增「其他设备」类型。
+ */
+val MIGRATION_8_9 = object : Migration(8, 9) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE devices ADD COLUMN iconKey TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE devices ADD COLUMN iconFile TEXT NOT NULL DEFAULT ''")
+    }
+}
+
 @Database(
     entities = [Device::class, BatteryRecord::class, ChargeSample::class, DischargeRecord::class, DischargeSample::class],
-    version = 8,
+    version = 9,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {

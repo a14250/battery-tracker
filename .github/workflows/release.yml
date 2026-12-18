@@ -13,11 +13,11 @@ permissions:
 
 # 发布新版本时改这个 env 块（APK 先传到可公开下载的地址，多给几个备份链接）
 env:
-  TAG: v1.31
-  APK_NAME: battery-tracker-v1.31.apk
-  APK_SHA: b2fe9ae0af94d1622bf924db38747f4aa118a853ba1f20c91ab9014f67a11a58
+  TAG: v1.32
+  APK_NAME: battery-tracker-v1.32.apk
+  APK_SHA: 545aec535f1c5f6480c12020a6a92941d16dbc2de9d7a1aa2799c668b00a0e08
   APK_URLS: |
-    https://aka.doubaocdn.com/s/vjV3HhZN18
+    https://aka.doubaocdn.com/s/RDGkvC7VnP
 
 jobs:
   publish:

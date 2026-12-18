@@ -81,10 +81,18 @@ fun StartChargeScreen(dao: BatteryDao, deviceId: Long, onDone: () -> Unit) {
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                 GlassCard(modifier = Modifier.fillMaxWidth()) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = if (device?.type == "watch") "⌚" else "📱",
-                            fontSize = 20.sp
-                        )
+                        val d = device
+                        if (d != null) {
+                            DeviceIconView(
+                                device = d,
+                                accent = LocalMono.current.accent,
+                                size = 36.dp,
+                                corner = 12.dp,
+                                emojiSize = 18.sp
+                            )
+                        } else {
+                            Text(text = "📱", fontSize = 20.sp)
+                        }
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
                             Text(device?.name ?: "加载中…", color = GlassText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
@@ -139,7 +147,7 @@ fun StartChargeScreen(dao: BatteryDao, deviceId: Long, onDone: () -> Unit) {
                     Text(
                         text = if (battery.available && device?.type == "phone")
                             "本机当前 ${battery.percent}%${if (battery.charging) " · ⚡正在充电" else ""}"
-                        else "手表电量需手动填写",
+                        else "非本机设备电量需手动填写",
                         color = TextSecondary,
                         fontSize = 11.sp
                     )

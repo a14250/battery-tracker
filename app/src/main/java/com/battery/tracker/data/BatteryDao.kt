@@ -34,6 +34,10 @@ interface BatteryDao {
     @Query("DELETE FROM devices WHERE id = :id")
     suspend fun deleteDevice(id: Long)
 
+    /** 删除自定义图标后，把还在用它的设备回退到默认图标库 */
+    @Query("UPDATE devices SET iconFile = '' WHERE iconFile = :file")
+    suspend fun clearIconFile(file: String)
+
     /** 插入一条记录；chargeEndTime = 0 表示「正在充电」的进行中会话 */
     @Insert
     suspend fun insertRecord(record: BatteryRecord): Long

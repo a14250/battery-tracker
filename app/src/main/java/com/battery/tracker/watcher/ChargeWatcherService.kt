@@ -275,8 +275,9 @@ class ChargeWatcherService : Service() {
     /** 电量计口径的满电容量（标定用），给耗电收尾折算 mAh */
     private fun fullCapacityOf(device: Device, s: DeviceBattery): Double? =
         CapacityStats.effectiveFullMah(
-            device.capacityMah, device.healthPercent,
-            CapacityCalibration.instantFullMah(s.chargeCounterUAh, s.percent), null
+            device.capacityMah,
+            CapacityCalibration.instantFullMah(s.chargeCounterUAh, s.percent),
+            null
         )
 
     private suspend fun endDischargeIfAny(dao: BatteryDao, device: Device) {
@@ -382,9 +383,10 @@ class ChargeWatcherService : Service() {
             val dao = app.db.dao()
             val phone = cachedDevice ?: dao.phoneDevicesOnce().firstOrNull() ?: return
             val records = dao.recordsOnce()
-            val watts = avgChargeWatts(records, phone.capacityMah, phone.healthPercent) ?: return
+            val effectiveMah = fullCapacityOf(phone, readLatestBattery()) ?: phone.capacityMah.toDouble()
+            val watts = avgChargeWatts(records, effectiveMah) ?: return
             if (percent !in 1..99) return
-            val remainingWh = batteryWh(phone.capacityMah, phone.healthPercent) * (100 - percent) / 100.0
+            val remainingWh = batteryWh(effectiveMah) * (100 - percent) / 100.0
             val hours = remainingWh / watts
             estFullAt = System.currentTimeMillis() + (hours * 3_600_000.0).toLong()
         } catch (_: Exception) {

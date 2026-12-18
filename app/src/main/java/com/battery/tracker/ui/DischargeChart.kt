@@ -22,12 +22,13 @@ import androidx.compose.ui.unit.sp
 import com.battery.tracker.util.DayPoint
 
 /**
- * 今日耗电曲线（复刻那种「电量日内走势」样式）：
- * - 横轴：今天 00:00 → 现在；
+ * 今日耗电曲线（电量日内走势）：
+ * - 横轴固定为完整的一天 00:00 → 24:00，底部每 6 小时一个刻度，数据画到此刻为止；
  * - 纵轴在右侧，0% / 25% / 50% / 75% / 100% 虚线网格；
  * - 蓝线是耗电（向下），绿线是充电（向上），各自带渐变面积；
+ * - 曲线用单调三次样条平滑（不会过冲、不越界），不再是一格一格的电量锯齿；
  * - 每次会话单独成段，采样中断超过阈值就断开，不把两段硬连起来；
- * - 最末一个点画一个空心圆环标记（像健身圆环那种）。
+ * - 最末一个点画一个空心圆环标记。
  */
 @Composable
 fun DischargeDayChart(
@@ -35,20 +36,21 @@ fun DischargeDayChart(
     dayStart: Long,
     now: Long,
     modifier: Modifier = Modifier,
-    height: Dp = 196.dp
+    height: Dp = 210.dp
 ) {
     val mono = LocalMono.current
     val dischargeColor = mono.accent
     val chargeColor = mono.positive
     val gridColor = mono.separator
+    val vGridColor = mono.glow.copy(alpha = 0.06f)
     val labelColor = mono.secondary
     val surface = mono.surface
     val measurer = rememberTextMeasurer()
-    val axisStyle = TextStyle(color = labelColor, fontSize = 10.sp)
+    val axisStyle = TextStyle(color = labelColor, fontSize = 9.sp)
 
     Canvas(modifier.fillMaxWidth().height(height)) {
-        val endNow = maxOf(now, points.maxOfOrNull { it.ts } ?: now, dayStart + 1L)
-        val span = (endNow - dayStart).coerceAtLeast(1L)
+        val dayEnd = dayStart + 24L * 3_600_000L
+        val span = 24L * 3_600_000L
 
         val labels = listOf("100%", "75%", "50%", "25%", "0%")
         val layouts = labels.map { measurer.measure(AnnotatedString(it), axisStyle) }
@@ -59,9 +61,10 @@ fun DischargeDayChart(
         val padBottom = 24.dp.toPx()
         val plotW = (size.width - padLeft - padRight).coerceAtLeast(1f)
         val plotH = (size.height - padTop - padBottom).coerceAtLeast(1f)
+        val plotRight = padLeft + plotW
 
         fun xOf(ts: Long): Float =
-            padLeft + plotW * ((ts - dayStart).toFloat() / span.toFloat()).coerceIn(0f, 1f)
+            padLeft + plotW * ((ts - dayStart).toDouble() / span.toDouble()).toFloat().coerceIn(0f, 1f)
 
         fun yOf(pct: Int): Float =
             padTop + plotH * (1f - pct.coerceIn(0, 100) / 100f)
@@ -74,7 +77,7 @@ fun DischargeDayChart(
             drawLine(
                 color = gridColor,
                 start = Offset(padLeft, y),
-                end = Offset(padLeft + plotW, y),
+                end = Offset(plotRight, y),
                 strokeWidth = 1f,
                 pathEffect = dash
             )
@@ -82,6 +85,17 @@ fun DischargeDayChart(
             drawText(
                 textLayoutResult = l,
                 topLeft = Offset(size.width - l.size.width.toFloat(), y - l.size.height / 2f)
+            )
+        }
+
+        // 竖向网格：每 6 小时一条
+        for (f in listOf(0.25f, 0.5f, 0.75f)) {
+            val x = padLeft + plotW * f
+            drawLine(
+                color = vGridColor,
+                start = Offset(x, padTop),
+                end = Offset(x, padTop + plotH),
+                strokeWidth = 1f
             )
         }
 
@@ -98,25 +112,30 @@ fun DischargeDayChart(
             sorted.forEach { p ->
                 val last = prev
                 if (last != null && p.ts - last > limit && cur.isNotEmpty()) {
-                    segments.add(charging to downsampleDayPoints(cur))
+                    segments.add(charging to smoothDayAnchors(cur))
                     cur.clear()
                 }
                 cur.add(p)
                 prev = p.ts
             }
-            if (cur.isNotEmpty()) segments.add(charging to downsampleDayPoints(cur))
+            if (cur.isNotEmpty()) segments.add(charging to smoothDayAnchors(cur))
         }
 
         val baseline = yOf(0)
+        // 转成像素坐标（并裁到当天范围内）
+        val plotted = segments.map { (charging, seg) ->
+            charging to seg.filter { it.ts in dayStart..dayEnd }.map { Offset(xOf(it.ts), yOf(it.percent)) }
+        }
 
         // 面积（渐变，从线往下沉到 0%）
-        segments.forEach { (charging, seg) ->
-            if (seg.size < 2) return@forEach
+        plotted.forEach { (charging, pts) ->
+            if (pts.size < 2) return@forEach
             val color = if (charging) chargeColor else dischargeColor
+            val line = smoothLinePath(pts)
             val fill = Path()
-            fill.moveTo(xOf(seg.first().ts), baseline)
-            seg.forEach { fill.lineTo(xOf(it.ts), yOf(it.percent)) }
-            fill.lineTo(xOf(seg.last().ts), baseline)
+            fill.addPath(line)
+            fill.lineTo(pts.last().x, baseline)
+            fill.lineTo(pts.first().x, baseline)
             fill.close()
             drawPath(
                 path = fill,
@@ -128,15 +147,12 @@ fun DischargeDayChart(
             )
         }
 
-        // 折线
-        segments.forEach { (charging, seg) ->
+        // 平滑折线
+        plotted.forEach { (charging, pts) ->
             val color = if (charging) chargeColor else dischargeColor
-            if (seg.size >= 2) {
-                val line = Path()
-                line.moveTo(xOf(seg.first().ts), yOf(seg.first().percent))
-                seg.drop(1).forEach { line.lineTo(xOf(it.ts), yOf(it.percent)) }
+            if (pts.size >= 2) {
                 drawPath(
-                    path = line,
+                    path = smoothLinePath(pts),
                     color = color,
                     style = Stroke(
                         width = 3.2.dp.toPx(),
@@ -144,39 +160,68 @@ fun DischargeDayChart(
                         join = StrokeJoin.Round
                     )
                 )
-            } else {
-                drawCircle(
-                    color = color,
-                    radius = 2.5.dp.toPx(),
-                    center = Offset(xOf(seg.first().ts), yOf(seg.first().percent))
-                )
+            } else if (pts.size == 1) {
+                drawCircle(color = color, radius = 2.5.dp.toPx(), center = pts[0])
             }
         }
 
-        // 末端圆环标记
-        val last = segments.flatMap { it.second }.maxByOrNull { it.ts }
-        if (last != null) {
-            val c = Offset(xOf(last.ts), yOf(last.percent))
-            val color = if (last.charging) chargeColor else dischargeColor
+        // 末端圆环标记（最近一个点）
+        val lastDayPoint = segments.flatMap { it.second }.maxByOrNull { it.ts }
+        if (lastDayPoint != null && lastDayPoint.ts in dayStart..dayEnd) {
+            val c = Offset(xOf(lastDayPoint.ts), yOf(lastDayPoint.percent))
+            val color = if (lastDayPoint.charging) chargeColor else dischargeColor
             drawCircle(color = color, radius = 7.dp.toPx(), center = c)
             drawCircle(color = surface, radius = 4.dp.toPx(), center = c)
             drawCircle(color = color, radius = 2.dp.toPx(), center = c)
         }
 
-        // 底部时间刻度：左「00:00」，右「现在」
+        // 底部时间刻度：完整一天 00:00 / 06:00 / 12:00 / 18:00 / 24:00
         val tickTop = size.height - padBottom + 5.dp.toPx()
-        val leftLayout = measurer.measure(AnnotatedString("00:00"), axisStyle)
-        val rightLayout = measurer.measure(AnnotatedString("现在"), axisStyle)
-        drawText(textLayoutResult = leftLayout, topLeft = Offset(padLeft, tickTop))
-        drawText(
-            textLayoutResult = rightLayout,
-            topLeft = Offset(padLeft + plotW - rightLayout.size.width.toFloat(), tickTop)
-        )
+        val ticks = listOf("00:00", "06:00", "12:00", "18:00", "24:00")
+        ticks.forEachIndexed { index, text ->
+            val layout = measurer.measure(AnnotatedString(text), axisStyle)
+            val f = index / 4f
+            val x = when (index) {
+                0 -> padLeft
+                4 -> plotRight - layout.size.width
+                else -> padLeft + plotW * f - layout.size.width / 2f
+            }
+            drawText(textLayoutResult = layout, topLeft = Offset(x, tickTop))
+        }
     }
 }
 
-/** 一秒一个充电点太多：等距抽到 360 个以内，保留首尾 */
-private fun downsampleDayPoints(points: List<DayPoint>, cap: Int = 360): List<DayPoint> {
+/**
+ * 把一串整数百分比的采样压缩成「变化锚点」：
+ * 连续相同百分比只保留最后一次（平台段只留两端），再交给单调样条平滑，
+ * 这样曲线是顺滑的百分比变化，而不是一格一格的楼梯锯齿。
+ */
+private fun smoothDayAnchors(points: List<DayPoint>, cap: Int = 240): List<DayPoint> {
+    if (points.isEmpty()) return emptyList()
+    val out = ArrayList<DayPoint>()
+    fun push(p: DayPoint) {
+        if (out.isNotEmpty() && p.ts == out.last().ts) out[out.size - 1] = p else out.add(p)
+    }
+    push(points.first())
+    var lastPct = points.first().percent
+    for (i in 1 until points.size - 1) {
+        val p = points[i]
+        if (p.percent != lastPct) {
+            push(p)
+            lastPct = p.percent
+        }
+    }
+    val last = points.last()
+    if (last.percent != lastPct) {
+        push(last)
+    } else if (out.last().ts != last.ts) {
+        // 末尾是一段平台：补一个同值终点，让曲线平缓落到此刻
+        push(last)
+    }
+    return downsampleAnchors(out, cap)
+}
+
+private fun downsampleAnchors(points: List<DayPoint>, cap: Int): List<DayPoint> {
     if (points.size <= cap) return points
     val step = (points.size.toDouble() / cap).toInt().coerceAtLeast(1)
     val out = ArrayList<DayPoint>(cap + 1)

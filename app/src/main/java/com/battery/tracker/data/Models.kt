@@ -9,11 +9,18 @@ import androidx.room.PrimaryKey
 data class Device(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
-    val type: String, // "phone" 或 "watch"
+    val type: String, // "phone"（本机）/ "watch"（手表）/ "other"（其他设备）
     /** 标称电池容量，单位 mAh；0 表示未填写 */
     @ColumnInfo(defaultValue = "0") val capacityMah: Int = 0,
-    /** 电池健康度百分比（100 表示全新） */
-    @ColumnInfo(defaultValue = "100") val healthPercent: Int = 100
+    /**
+     * 已废弃（v1.32）：健康度改为容量标定的推算结果（综合容量 ÷ 标称容量），
+     * 不再由用户填写、也不参与任何计算；字段保留仅为兼容旧数据库与旧备份文件。
+     */
+    @ColumnInfo(defaultValue = "100") val healthPercent: Int = 100,
+    /** 默认图标库里的图标 key；空串表示按设备类型取默认图标 */
+    @ColumnInfo(defaultValue = "") val iconKey: String = "",
+    /** 用户导入的自定义图标文件名（保存在应用内部 filesDir/device_icons 下）；空串表示未设置 */
+    @ColumnInfo(defaultValue = "") val iconFile: String = ""
 )
 
 /**

@@ -40,6 +40,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
 import com.battery.tracker.util.WatcherPrefs
+import com.battery.tracker.util.DeviceIcons
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.battery.tracker.data.BatteryDao
@@ -59,7 +60,8 @@ import com.battery.tracker.util.predictNextChargeTime
 import com.battery.tracker.util.rememberDeviceBattery
 import kotlinx.coroutines.launch
 
-private const val LOW_BATTERY_TARGET = 20
+/** 预计可用 / 下次充电都算到 0%：把最后 20% 也计入可用时长 */
+private const val BATTERY_TARGET = 0
 
 @Composable
 fun HomeScreen(dao: BatteryDao, onNavigate: (Page) -> Unit) {
@@ -212,11 +214,19 @@ fun HomeScreen(dao: BatteryDao, onNavigate: (Page) -> Unit) {
 
     if (showAddDevice) {
         AddDeviceDialog(
+            hasPhone = phoneDevice != null,
             onDismiss = { showAddDevice = false },
-            onConfirm = { name, type, capacity, health ->
+            onIconDeleted = { file -> scope.launch { dao.clearIconFile(file) } },
+            onConfirm = { name, type, capacity, iconKey, iconFile ->
                 scope.launch {
                     dao.insertDevice(
-                        Device(name = name, type = type, capacityMah = capacity, healthPercent = health)
+                        Device(
+                            name = name,
+                            type = type,
+                            capacityMah = capacity,
+                            iconKey = iconKey,
+                            iconFile = iconFile
+                        )
                     )
                 }
                 showAddDevice = false
@@ -243,8 +253,8 @@ fun HomeScreen(dao: BatteryDao, onNavigate: (Page) -> Unit) {
 
 @Composable
 private fun BatteryOverviewCard(battery: DeviceBattery, rate: Double?, now: Long) {
-    val leftHours = hoursUntil(rate, battery.percent, LOW_BATTERY_TARGET)
-    val nextCharge = predictNextChargeTime(now, rate, battery.percent, LOW_BATTERY_TARGET)
+    val leftHours = hoursUntil(rate, battery.percent, BATTERY_TARGET)
+    val nextCharge = predictNextChargeTime(now, rate, battery.percent, BATTERY_TARGET)
 
     GlassCard(
         modifier = Modifier.fillMaxWidth(),
@@ -343,13 +353,6 @@ private fun BatteryOverviewCard(battery: DeviceBattery, rate: Double?, now: Long
                 accent = AccentCyan
             )
         }
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = if (rate == null) "完成两次完整充电后即可估算耗电速率"
-            else "按平均耗电速率推算，电量降到 $LOW_BATTERY_TARGET% 时需要充电",
-            color = TextSecondary,
-            fontSize = 11.sp
-        )
     }
 }
 
@@ -374,21 +377,13 @@ private fun DeviceCard(
     } else null
     val charging = device.type == "phone" && battery?.charging == true
     val nextCharge = if (!charging && estimatedPercent != null) {
-        predictNextChargeTime(now, summary.avgPercentPerHour, estimatedPercent, LOW_BATTERY_TARGET)
+        predictNextChargeTime(now, summary.avgPercentPerHour, estimatedPercent, BATTERY_TARGET)
     } else null
 
     val accent = deviceAccent(device.id)
     GlassCard(modifier = Modifier.fillMaxWidth(), onClick = onClick, tint = accent) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(accent.copy(alpha = 0.18f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(text = if (device.type == "watch") "⌚" else "📱", fontSize = 19.sp)
-            }
+            DeviceIconView(device = device, accent = accent, size = 44.dp, corner = 14.dp, emojiSize = 19.sp)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(device.name, color = GlassText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
@@ -439,7 +434,7 @@ private fun DeviceCard(
             text = when {
                 charging -> "预计下次充电：充电完成后开始使用"
                 estimatedPercent == null -> "预计下次充电：完成两次充电后即可推算"
-                estimatedPercent <= LOW_BATTERY_TARGET -> "预计下次充电：该充电了（此刻约 $estimatedPercent%）"
+                estimatedPercent <= BATTERY_TARGET -> "预计下次充电：该充电了（此刻约 $estimatedPercent%）"
                 nextCharge == null -> "预计下次充电：--"
                 device.type == "phone" -> "预计下次充电：${formatTime(nextCharge)}"
                 else -> "预计下次充电：${formatTime(nextCharge)}（按上次拔电 ${latest?.afterBattery ?: "--"}% 回推约 $estimatedPercent%）"
@@ -456,7 +451,7 @@ private fun EmptyDevices() {
         Text("还没有设备", color = GlassText, fontSize = 17.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(6.dp))
         Text(
-            "先添加一台手机；插上充电器会自动开始计时，拔掉充电器自动结束并记录电量。手表需要手动点开始/结束。",
+            "先添加「本机」；插上充电器会自动开始计时，拔掉充电器自动结束并记录电量。手表和其他设备需要手动点开始/结束，也可以给它们选图标。",
             color = TextSecondary,
             fontSize = 12.sp
         )
@@ -466,16 +461,35 @@ private fun EmptyDevices() {
 @Composable
 fun AddDeviceDialog(
     onDismiss: () -> Unit,
-    onConfirm: (String, String, Int, Int) -> Unit,
+    onConfirm: (String, String, Int, String, String) -> Unit,
+    hasPhone: Boolean = false,
+    onIconDeleted: (String) -> Unit = {},
     initialName: String = "",
-    initialType: String = "phone",
-    initialCapacity: String = "",
-    initialHealth: String = "100"
+    initialType: String = if (hasPhone) "watch" else "phone",
+    initialCapacity: String = ""
 ) {
     var name by remember { mutableStateOf(initialName) }
     var type by remember { mutableStateOf(initialType) }
     var capacity by remember { mutableStateOf(initialCapacity) }
-    var health by remember { mutableStateOf(initialHealth) }
+    var iconKey by remember { mutableStateOf("") }
+    var iconFile by remember { mutableStateOf("") }
+    var showIconPicker by remember { mutableStateOf(false) }
+
+    val namePlaceholder = when (type) {
+        "phone" -> "本机（可留空，默认叫「本机」）"
+        "watch" -> "手表名称，如 小米 S1 Pro"
+        else -> "设备名称，如 充电宝 / 耳机盒"
+    }
+    val canSave = when (type) {
+        "phone" -> !hasPhone
+        else -> name.isNotBlank()
+    }
+    val resolvedName = when {
+        name.isNotBlank() -> name.trim()
+        type == "phone" -> "本机"
+        type == "watch" -> "手表"
+        else -> ""
+    }
 
     Dialog(onDismissRequest = onDismiss) {
         GlassCard(modifier = Modifier.fillMaxWidth().widthIn(max = 480.dp), corner = 26.dp, contentPadding = 22.dp, solid = true) {
@@ -484,52 +498,111 @@ fun AddDeviceDialog(
             GlassTextField(
                 value = name,
                 onValueChange = { name = it },
-                placeholder = "设备名称，如 我的手机 / 华为手表"
+                placeholder = namePlaceholder
             )
             Spacer(Modifier.height(16.dp))
             Text("设备类型", color = TextSecondary, fontSize = 12.sp)
             Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                TagChip(text = "📱 手机", selected = type == "phone") { type = "phone" }
-                TagChip(text = "⌚ 手表", selected = type == "watch") { type = "watch" }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TagChip(text = "📱 本机", selected = type == "phone") {
+                    if (!hasPhone) {
+                        type = "phone"
+                        if (name.isBlank() || name == "手表") name = "本机"
+                    }
+                }
+                TagChip(text = "⌚ 手表", selected = type == "watch") {
+                    type = "watch"
+                    if (name == "本机") name = ""
+                }
+                TagChip(text = "🧩 其他设备", selected = type == "other") {
+                    type = "other"
+                    if (name == "本机") name = ""
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = when {
+                    type == "phone" && hasPhone -> "本机只能添加一台，已经添加过了；可以在首页点进那台设备修改参数。"
+                    type == "phone" -> "本机读取这台手机的真实电量，插拔电自动计时、自动记录。"
+                    type == "watch" -> "手表等没有实时电量读数的设备，通过手动开始 / 结束记录，并可按耗电速率回推电量。"
+                    else -> "其他设备：自己起个名字（如充电宝、耳机盒），手动记录充电，支持自定义图标。"
+                },
+                color = if (type == "phone" && hasPhone) WarnOrange else TextSecondary,
+                fontSize = 11.sp
+            )
+            Spacer(Modifier.height(14.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                DeviceIconView(
+                    iconKey = iconKey,
+                    iconFile = iconFile,
+                    type = type,
+                    accent = AccentCyan,
+                    size = 48.dp,
+                    corner = 15.dp,
+                    emojiSize = 21.sp
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("设备图标", color = TextSecondary, fontSize = 12.sp)
+                    Text(
+                        if (iconFile.isNotBlank()) "自定义图标" else "默认：${DeviceIcons.resolveBuiltIn(iconKey, type).label}",
+                        color = GlassText,
+                        fontSize = 12.sp
+                    )
+                }
+                TagChip(text = "选择图标", selected = false) { showIconPicker = true }
             }
             Spacer(Modifier.height(16.dp))
-            Text("电池参数（用于估算充电功率，可留空）", color = TextSecondary, fontSize = 12.sp)
+            Text("标称容量（用于容量标定与估算充电功率，可留空）", color = TextSecondary, fontSize = 12.sp)
             Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                GlassTextField(
-                    value = capacity,
-                    onValueChange = { capacity = it.filter { c -> c.isDigit() }.take(5) },
-                    modifier = Modifier.weight(1f),
-                    label = "容量 mAh",
-                    placeholder = "如 5000"
-                )
-                GlassTextField(
-                    value = health,
-                    onValueChange = { health = it.filter { c -> c.isDigit() }.take(3) },
-                    modifier = Modifier.weight(1f),
-                    label = "健康度 %",
-                    placeholder = "100"
-                )
-            }
+            GlassTextField(
+                value = capacity,
+                onValueChange = { capacity = it.filter { c -> c.isDigit() }.take(5) },
+                modifier = Modifier.fillMaxWidth(),
+                label = "标称容量 mAh",
+                placeholder = "如 5000"
+            )
             Spacer(Modifier.height(18.dp))
             GlassButton(
                 text = "保存设备",
                 modifier = Modifier.fillMaxWidth(),
                 primary = true,
-                enabled = name.isNotBlank(),
+                enabled = canSave,
                 onClick = {
                     onConfirm(
-                        name.trim(),
+                        resolvedName,
                         type,
                         capacity.toIntOrNull() ?: 0,
-                        (health.toIntOrNull() ?: 100).coerceIn(1, 100)
+                        iconKey,
+                        iconFile
                     )
                 }
             )
             Spacer(Modifier.height(8.dp))
             GlassButton(text = "取消", modifier = Modifier.fillMaxWidth(), onClick = onDismiss)
         }
+    }
+
+    if (showIconPicker) {
+        IconPickerDialog(
+            currentKey = iconKey,
+            currentFile = iconFile,
+            type = type,
+            accent = AccentCyan,
+            onDismiss = { showIconPicker = false },
+            onPicked = { key, file ->
+                iconKey = key
+                iconFile = file
+                showIconPicker = false
+            },
+            onDeleted = { file ->
+                if (iconFile == file) {
+                    iconKey = ""
+                    iconFile = ""
+                }
+                onIconDeleted(file)
+            }
+        )
     }
 }
 
@@ -547,13 +620,19 @@ fun DevicePickerDialog(devices: List<Device>, onDismiss: () -> Unit, onPick: (De
                         .clip(RoundedCornerShape(16.dp))
                         .background(AppleSurfaceElevated)
                         .clickable { onPick(device) }
-                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
                 ) {
-                    Text(
-                        text = (if (device.type == "watch") "⌚  " else "📱  ") + device.name,
-                        color = GlassText,
-                        fontSize = 14.sp
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        DeviceIconView(
+                            device = device,
+                            accent = deviceAccent(device.id),
+                            size = 28.dp,
+                            corner = 9.dp,
+                            emojiSize = 14.sp
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(text = device.name, color = GlassText, fontSize = 14.sp)
+                    }
                 }
             }
             Spacer(Modifier.height(10.dp))

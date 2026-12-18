@@ -27,17 +27,33 @@ object CapacityStats {
         return s.chargeCounterUAh / 1000.0 / s.percent * 100.0
     }
 
-    /** 满电容量：当下电量计反推 > 历史标定中位数 > 标称 × 健康度；都没有返回 null */
+    /**
+     * 满电容量（综合容量）：
+     * 1. 容量标定三路融合结果（电量计 + 校正积分 + 标称容量先验）—— [CapacityCalibration.summarize] 给出；
+     * 2. 没有历史标定时：当下电量计反推与「标称容量」按 85% / 15% 加权；
+     * 3. 都没有时退回标称容量。
+     *
+     * v1.32 起不再使用用户手填的健康度：健康度本身就是标定结果。
+     */
     fun effectiveFullMah(
         nominalMah: Int,
-        healthPercent: Int,
         instantGaugeFullMah: Double?,
-        calibGaugeFullMah: Double?
+        calibGaugeFullMah: Double?,
+        fusedFullMah: Double? = null
     ): Double? {
-        if (instantGaugeFullMah != null && instantGaugeFullMah > 500.0) return instantGaugeFullMah
-        if (calibGaugeFullMah != null && calibGaugeFullMah > 500.0) return calibGaugeFullMah
-        if (nominalMah > 0) return nominalMah * healthPercent.coerceIn(1, 100) / 100.0
-        return null
+        if (fusedFullMah != null && fusedFullMah > 500.0) return fusedFullMah
+        val prior = if (nominalMah > 0) nominalMah.toDouble() else null
+        val instant = instantGaugeFullMah?.takeIf { it > 500.0 }
+        val calib = calibGaugeFullMah?.takeIf { it > 500.0 }
+        val measured = when {
+            calib != null && instant != null -> calib * 0.7 + instant * 0.3
+            calib != null -> calib
+            else -> instant
+        }
+        if (measured != null) {
+            return if (prior != null && prior > 0.0) measured * 0.85 + prior * 0.15 else measured
+        }
+        return prior
     }
 
     /** 一次充电里电量计涨了多少 mAh（µAh → mAh），读不到或没涨返回 null */

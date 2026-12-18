@@ -721,11 +721,6 @@ fun SettingsScreen(onBack: () -> Unit) {
             Spacer(Modifier.height(12.dp))
             GlassCard(modifier = Modifier.fillMaxWidth()) {
                 Text("读数自检", style = BodyStyle.copy(fontWeight = FontWeight.SemiBold))
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "别的手机上如果看不到电流、功率或温度，在这里生成一份自检报告，复制发我 —— 里面是每一路读数的原始值，能直接看出是在哪一层被挡住的。",
-                    style = FootnoteStyle
-                )
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     GlassButton(

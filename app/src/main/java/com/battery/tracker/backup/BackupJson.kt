@@ -163,11 +163,11 @@ object BackupJson {
             val type = o.optString("type", "phone")
             val key = name + "|" + type
             val capacity = o.optInt("capacityMah", 0)
-            val health = o.optInt("healthPercent", 100).coerceIn(1, 100)
+            // v1.32 起健康度不再手填（改由容量标定推算），导入时忽略备份里的 healthPercent
             val existingId = byName[key]
             if (existingId == null) {
                 val id = dao.insertDevice(
-                    Device(name = name, type = type, capacityMah = capacity, healthPercent = health)
+                    Device(name = name, type = type, capacityMah = capacity)
                 )
                 byName[key] = id
                 deviceAdded++
@@ -175,7 +175,7 @@ object BackupJson {
                 // 老记录没填容量时，用备份里的补上
                 val dev = existing.firstOrNull { it.id == existingId }
                 if (dev != null && dev.capacityMah <= 0 && capacity > 0) {
-                    dao.updateDevice(dev.copy(capacityMah = capacity, healthPercent = health))
+                    dao.updateDevice(dev.copy(capacityMah = capacity))
                 }
             }
         }

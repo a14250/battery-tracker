@@ -96,15 +96,26 @@ fun AddRecordScreen(dao: BatteryDao, deviceId: Long, onBack: () -> Unit) {
             ) {
                 GlassCard(modifier = Modifier.fillMaxWidth()) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .width(40.dp)
-                                .height(40.dp)
-                                .clip(RoundedCornerShape(13.dp))
-                                .background(AppleSurfaceElevated),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(text = if (device?.type == "watch") "⌚" else "📱", fontSize = 17.sp)
+                        val d = device
+                        if (d != null) {
+                            DeviceIconView(
+                                device = d,
+                                accent = LocalMono.current.accent,
+                                size = 40.dp,
+                                corner = 13.dp,
+                                emojiSize = 17.sp
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .width(40.dp)
+                                    .height(40.dp)
+                                    .clip(RoundedCornerShape(13.dp))
+                                    .background(AppleSurfaceElevated),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(text = "📱", fontSize = 17.sp)
+                            }
                         }
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
