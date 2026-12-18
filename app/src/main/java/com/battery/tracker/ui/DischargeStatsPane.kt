@@ -54,33 +54,11 @@ fun DischargeStatsPane(
     chargeRecords: List<BatteryRecord>,
     dischargeRecords: List<DischargeRecord>,
     now: Long,
+    /** 今日统计由上层统一算好（趋势统计也要用同一个数字，避免两处口径打架） */
+    today: TodayDischarge?,
+    screenSupported: Boolean,
     onDelete: (DischargeRecord) -> Unit
 ) {
-    val context = LocalContext.current
-    val screenSupported = remember { ScreenState.isSupported(context) }
-    var today by remember(deviceId) { mutableStateOf<TodayDischarge?>(null) }
-    // 每 20 秒、电量变化、或耗电记录有更新时重算一次（进行中的会话每条采样都会刷新记录）
-    val refreshKey = now / 20_000L
-
-    LaunchedEffect(deviceId, chargeRecords, dischargeRecords, refreshKey, battery.percent) {
-        val nowMs = System.currentTimeMillis()
-        val dayStart = startOfToday(nowMs)
-        val (chargeSamples, dischargeSamples) = withContext(Dispatchers.IO) {
-            dao.chargeSamplesBetween(deviceId, dayStart, nowMs) to
-                dao.dischargeSamplesBetween(deviceId, dayStart, nowMs)
-        }
-        today = computeTodayDischarge(
-            now = nowMs,
-            dayStart = dayStart,
-            chargeRecords = chargeRecords,
-            dischargeRecords = dischargeRecords,
-            chargeSamples = chargeSamples,
-            dischargeSamples = dischargeSamples,
-            screenSupported = screenSupported,
-            currentPercent = if (battery.available) battery.percent else null
-        )
-    }
-
     val t = today
     if (t == null) {
         GlassCard(modifier = Modifier.fillMaxWidth()) {

@@ -61,9 +61,14 @@ import com.battery.tracker.data.ChargeSample
 import com.battery.tracker.data.BatteryDao
 import com.battery.tracker.data.BatteryRecord
 import com.battery.tracker.data.Device
+import androidx.compose.ui.platform.LocalContext
 import com.battery.tracker.util.CapacityCalibration
 import com.battery.tracker.util.CapacityStats
 import com.battery.tracker.util.DeviceBattery
+import com.battery.tracker.util.ScreenState
+import com.battery.tracker.util.TodayDischarge
+import com.battery.tracker.util.computeTodayDischarge
+import com.battery.tracker.util.startOfToday
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -110,6 +115,30 @@ fun DeviceDetailScreen(
     val device by produceState<Device?>(initialValue = null, deviceId) { value = dao.deviceById(deviceId) }
     // 进行中的会话用 Flow 订阅，插电 / 拔电 / 手动开始结束都会立刻反映到界面上
     val session by dao.activeSessionFlow(deviceId).collectAsState(initial = null)
+    // 今日耗电统计：耗电统计页与趋势统计的「单日耗电」共用这一份，口径一致
+    val appContext = LocalContext.current
+    val screenSupported = remember { ScreenState.isSupported(appContext) }
+    var todayStat by remember(deviceId) { mutableStateOf<TodayDischarge?>(null) }
+    val todayRefreshKey = now / 20_000L
+    LaunchedEffect(deviceId, records, session, dischargeRecords, todayRefreshKey, battery.percent) {
+        val nowMs = System.currentTimeMillis()
+        val dayStart = startOfToday(nowMs)
+        val (chargeSamples, dischargeSamples) = withContext(Dispatchers.IO) {
+            dao.chargeSamplesBetween(deviceId, dayStart, nowMs) to
+                dao.dischargeSamplesBetween(deviceId, dayStart, nowMs)
+        }
+        todayStat = computeTodayDischarge(
+            now = nowMs,
+            dayStart = dayStart,
+            chargeRecords = if (session != null) records + listOf(session!!) else records,
+            dischargeRecords = dischargeRecords,
+            chargeSamples = chargeSamples,
+            dischargeSamples = dischargeSamples,
+            screenSupported = screenSupported,
+            currentPercent = if (battery.available) battery.percent else null
+        )
+    }
+
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var curveRecordId by remember { mutableStateOf<Long?>(null) }
     var showEditParams by remember { mutableStateOf(false) }
@@ -339,6 +368,8 @@ fun DeviceDetailScreen(
                         chargeRecords = if (session != null) records + listOf(session!!) else records,
                         dischargeRecords = dischargeRecords,
                         now = now,
+                        today = todayStat,
+                        screenSupported = screenSupported,
                         onDelete = { rec ->
                             scope.launch {
                                 dao.deleteDischargeSamples(rec.id)
@@ -361,27 +392,24 @@ fun DeviceDetailScreen(
                 }
                 // 上次充电：功率曲线按分钟铺开
                 val lastCharge = records.maxByOrNull { it.chargeEndTime }
-                val lastSamples by produceState(
-                    initialValue = emptyList<ChargeSample>(),
-                    lastCharge?.id ?: 0L
-                ) {
-                    val id = lastCharge?.id ?: 0L
-                    value = if (id > 0) dao.samplesOf(id) else emptyList()
-                }
+                // 充电中优先画「正在充的这一次」，跟着采样实时长；没在充电才回落到上次充电
+                val trendRecord = session ?: lastCharge
+                val trendSamples by dao.samplesFlow(trendRecord?.id ?: 0L)
+                    .collectAsState(initial = emptyList())
                 // 上次充电：曲线画功率（W），横轴按分钟；说明行写累计充入与用时
-                val lastPowerPoints = remember(lastSamples) {
+                val lastPowerPoints = remember(trendSamples) {
                     var carry = 0f
-                    lastSamples.mapNotNull { sp ->
+                    trendSamples.mapNotNull { sp ->
                         val v = sp.watts.toFloat()
                         if (v > 0f) carry = v
                         if (carry > 0f) sp.ts to carry else null
                     }
                 }
                 // 累计充入百分比：电量计（CHARGE_COUNTER）优先，没有电量计退回电量百分比差值
-                val chargePctPoints = remember(lastSamples, mahForPower) {
-                    val first = lastSamples.firstOrNull() ?: return@remember emptyList()
-                    val baseCounter = lastSamples.firstOrNull { it.chargeCounterUAh > 0 }?.chargeCounterUAh
-                    lastSamples.mapNotNull { sp ->
+                val chargePctPoints = remember(trendSamples, mahForPower) {
+                    val first = trendSamples.firstOrNull() ?: return@remember emptyList()
+                    val baseCounter = trendSamples.firstOrNull { it.chargeCounterUAh > 0 }?.chargeCounterUAh
+                    trendSamples.mapNotNull { sp ->
                         val pct: Double = if (baseCounter != null && sp.chargeCounterUAh > 0 && mahForPower > 0) {
                             (sp.chargeCounterUAh - baseCounter) / 1000.0 / mahForPower * 100.0
                         } else {
@@ -391,8 +419,9 @@ fun DeviceDetailScreen(
                     }
                 }
                 val chargePctTotal = chargePctPoints.lastOrNull()?.second ?: 0f
-                val chargeMinutes = lastCharge?.let {
-                    ((it.chargeEndTime - it.chargeStartTime) / 60_000.0).coerceAtLeast(0.0)
+                val chargeMinutes = trendRecord?.let {
+                    val end = if (it.chargeEndTime > 0) it.chargeEndTime else now
+                    ((end - it.chargeStartTime) / 60_000.0).coerceAtLeast(0.0)
                 } ?: 0.0
                 // 近 7 天每日充电量
                 val dayLabelFmt = remember { SimpleDateFormat("MM-dd", Locale.CHINA) }
@@ -442,7 +471,7 @@ fun DeviceDetailScreen(
                             modifier = Modifier.weight(1f)
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            TrendChip("上次充电", trendTab == 0) { trendTab = 0 }
+                            TrendChip(if (session != null) "正在充电" else "上次充电", trendTab == 0) { trendTab = 0 }
                             TrendChip("7天充电量", trendTab == 1) { trendTab = 1 }
                         }
                     }
@@ -450,8 +479,12 @@ fun DeviceDetailScreen(
                     // 两页共用同一行标题、同一高度图表、同一行小结，切换时淡入淡出 + 上下伸缩
                     Text(
                         text = when (trendTab) {
-                            0 -> lastCharge?.let {
-                                "上次充电 ${formatTime(it.chargeStartTime)} → ${formatTime(it.chargeEndTime)} 的功率曲线"
+                            0 -> trendRecord?.let {
+                                if (it.chargeEndTime <= 0) {
+                                    "正在充电 ${formatTime(it.chargeStartTime)} → 现在，功率曲线实时增长"
+                                } else {
+                                    "上次充电 ${formatTime(it.chargeStartTime)} → ${formatTime(it.chargeEndTime)} 的功率曲线"
+                                }
                             } ?: "还没有完成的充电记录"
                             else -> "近 7 天每天充入量占综合容量的百分比"
                         },
@@ -479,11 +512,16 @@ fun DeviceDetailScreen(
                                     valueStep = 10f,
                                     xStepMin = 5,
                                     endAtLast = true,
-                                    caption = "累计充入 %.0f%% · 用时 %.0f 分钟".format(chargePctTotal, chargeMinutes)
+                                    caption = if (trendRecord != null && trendRecord.chargeEndTime <= 0) {
+                                        "已充入 %.0f%% · 已充 %.0f 分钟".format(chargePctTotal, chargeMinutes)
+                                    } else {
+                                        "累计充入 %.0f%% · 用时 %.0f 分钟".format(chargePctTotal, chargeMinutes)
+                                    }
                                 )
                             } else {
                                 Text(
-                                    "上次充电没有采到采样点（充电 10 秒以上才有），换「7天充电量」看历史",
+                                    if (session != null) "刚插上充电器，采样 10 秒左右就会开始画线"
+                                    else "上次充电没有采到采样点（充电 10 秒以上才有），换「7天充电量」看历史",
                                     color = TextSecondary,
                                     fontSize = 11.sp
                                 )
@@ -509,7 +547,8 @@ fun DeviceDetailScreen(
                         )
                         Metric(
                             label = "单日耗电",
-                            value = rate?.let { "%.0f%%".format(it * 24.0) } ?: "--",
+                            value = todayStat?.let { "${it.drainedPercent}%" }
+                                ?: rate?.let { "%.0f%%".format(it * 24.0) } ?: "--",
                             modifier = Modifier.weight(1f)
                         )
                         Metric(

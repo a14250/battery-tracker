@@ -21,7 +21,10 @@ data class TodayDischarge(
     val usedMillis: Long,
     /** 亮屏使用（秒）；null 表示本机识别不到亮屏 / 解锁状态 */
     val screenOnMillis: Long?,
-    /** 单日耗电（%）：今天各段耗电会话里电量下降之和，不扣充电补回来的 */
+    /**
+     * 单日耗电（%）：今天各段耗电会话里电量下降之和，不扣充电补回来的。
+     * 一天里充过电的话可以超过 100%（例如两段 45% + 两段 30% = 150%），所以不设上限。
+     */
     val drainedPercent: Int,
     /** 今天充电次数（按充电开始时间计） */
     val chargeCount: Int,
@@ -144,7 +147,7 @@ fun computeTodayDischarge(
         dayStart = dayStart,
         usedMillis = used,
         screenOnMillis = screenMs,
-        drainedPercent = drained.toInt().coerceIn(0, 100),
+        drainedPercent = Math.round(drained).toInt().coerceAtLeast(0),
         chargeCount = chargeCount,
         points = pts
     )
