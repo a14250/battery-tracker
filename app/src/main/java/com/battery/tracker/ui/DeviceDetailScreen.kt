@@ -1,6 +1,13 @@
 package com.battery.tracker.ui
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
@@ -46,6 +53,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -56,6 +64,10 @@ import com.battery.tracker.data.Device
 import com.battery.tracker.util.CapacityCalibration
 import com.battery.tracker.util.CapacityStats
 import com.battery.tracker.util.DeviceBattery
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.battery.tracker.util.SessionManager
@@ -237,9 +249,7 @@ fun DeviceDetailScreen(
                     }
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        text = "共 ${records.size} 条记录 · 有效周期 ${summary.validCycleCount} 个\n" +
-                            "耗电速率 =（上次拔电电量 − 本次插电电量）÷ 使用时长\n" +
-                            "预计下次充电按电量用到 $BATTERY_TARGET% 计算，最后 20% 也计入可用时长" +
+                        text = "共 ${records.size} 条记录 · 有效周期 ${summary.validCycleCount} 个" +
                             if (!isPhone && currentPercent != null && latestRecord != null)
                                 "\n非本机设备：以 ${formatTime(latestRecord.chargeEndTime)} 拔电 ${latestRecord.afterBattery}% 为锚点回推，此刻约 ${currentPercent}%"
                             else "",
@@ -337,36 +347,156 @@ fun DeviceDetailScreen(
                         }
                     )
                 } else {
-                // ---- 统计折线图 ----
-                GlassCard(modifier = Modifier.fillMaxWidth()) {
-                    Text("趋势统计", color = GlassText, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(4.dp))
-                    val dev2 = device
-                    // 趋势图横轴用每条记录的拔电时间，按真实时间排布
-                    val powerSeq = records.reversed().mapNotNull { r ->
-                        chargeWatts(r, calibratedFullMah ?: (dev2?.capacityMah ?: 0).toDouble())
-                            ?.let { r.chargeEndTime to it.toFloat() }
+                // ---- 趋势统计：上次充电功率 / 近 7 天充电量 / 每日充电功率 ----
+                var trendTab by remember { mutableIntStateOf(0) }
+                val dev2 = device
+                val mahForPower = calibratedFullMah ?: (dev2?.capacityMah ?: 0).toDouble()
+                val todayStart = remember {
+                    Calendar.getInstance().apply {
+                        set(Calendar.HOUR_OF_DAY, 0)
+                        set(Calendar.MINUTE, 0)
+                        set(Calendar.SECOND, 0)
+                        set(Calendar.MILLISECOND, 0)
+                    }.timeInMillis
+                }
+                // 上次充电：功率曲线按分钟铺开
+                val lastCharge = records.maxByOrNull { it.chargeEndTime }
+                val lastSamples by produceState(
+                    initialValue = emptyList<ChargeSample>(),
+                    lastCharge?.id ?: 0L
+                ) {
+                    val id = lastCharge?.id ?: 0L
+                    value = if (id > 0) dao.samplesOf(id) else emptyList()
+                }
+                // 上次充电：曲线画功率（W），横轴按分钟；说明行写累计充入与用时
+                val lastPowerPoints = remember(lastSamples) {
+                    var carry = 0f
+                    lastSamples.mapNotNull { sp ->
+                        val v = sp.watts.toFloat()
+                        if (v > 0f) carry = v
+                        if (carry > 0f) sp.ts to carry else null
                     }
-                    val durationSeq = records.reversed()
-                        .filter { it.chargeStartTime > 0 }
-                        .map { r -> r.chargeEndTime to (hoursBetween(r.chargeStartTime, r.chargeEndTime) * 60.0).toFloat() }
-                    val useChart = powerSeq.size >= 2 || durationSeq.size >= 2
-                    val chartPoints = if (powerSeq.size >= 2) powerSeq else durationSeq
-                    val chartUnit = if (powerSeq.size >= 2) "W" else "分钟"
-                    if (useChart) {
-                        Text(
-                            text = if (powerSeq.size >= 2) "每次充电平均功率（W）" else "每次充电耗时（分钟，未填容量时用耗时代替）",
-                            color = TextSecondary,
-                            fontSize = 11.sp
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        GlassLineChart(
-                            points = chartPoints.takeLast(12),
-                            unit = chartUnit,
-                            accent = AccentCyan
-                        )
+                }
+                // 累计充入百分比：电量计（CHARGE_COUNTER）优先，没有电量计退回电量百分比差值
+                val chargePctPoints = remember(lastSamples, mahForPower) {
+                    val first = lastSamples.firstOrNull() ?: return@remember emptyList()
+                    val baseCounter = lastSamples.firstOrNull { it.chargeCounterUAh > 0 }?.chargeCounterUAh
+                    lastSamples.mapNotNull { sp ->
+                        val pct: Double = if (baseCounter != null && sp.chargeCounterUAh > 0 && mahForPower > 0) {
+                            (sp.chargeCounterUAh - baseCounter) / 1000.0 / mahForPower * 100.0
+                        } else {
+                            (sp.percent - first.percent).toDouble()
+                        }
+                        sp.ts to pct.coerceAtLeast(0.0).toFloat()
+                    }
+                }
+                val chargePctTotal = chargePctPoints.lastOrNull()?.second ?: 0f
+                val chargeMinutes = lastCharge?.let {
+                    ((it.chargeEndTime - it.chargeStartTime) / 60_000.0).coerceAtLeast(0.0)
+                } ?: 0.0
+                // 近 7 天每日充电量
+                val dayLabelFmt = remember { SimpleDateFormat("MM-dd", Locale.CHINA) }
+                val dayKeyFmt = remember { SimpleDateFormat("yyyy-MM-dd", Locale.CHINA) }
+                val dailyMah = remember(records, todayStart, calibratedFullMah) {
+                    val keys = (6 downTo 0).map { back ->
+                        val c = Calendar.getInstance().apply {
+                            timeInMillis = todayStart
+                            add(Calendar.DAY_OF_YEAR, -back)
+                        }
+                        dayKeyFmt.format(c.time) to dayLabelFmt.format(c.time)
+                    }
+                    val sums = HashMap<String, Double>()
+                    records.forEach { r ->
+                        if (r.chargeEndTime <= 0) return@forEach
+                        val mah = if (r.chargedMah > 0.5) r.chargedMah
+                        else mahForPower * (r.afterBattery - r.beforeBattery) / 100.0
+                        if (mah > 0.5) {
+                            val k = dayKeyFmt.format(Date(r.chargeEndTime))
+                            sums[k] = (sums[k] ?: 0.0) + mah
+                        }
+                    }
+                    keys.map { (key, label) -> label to (sums[key] ?: 0.0).toFloat() }
+                }
+                val dailyUnit = if (mahForPower > 0) "%" else "mAh"
+                val dailyBars = remember(dailyMah, mahForPower) {
+                    if (mahForPower > 0) {
+                        dailyMah.map { it.first to (it.second / mahForPower * 100.0).toFloat() }
                     } else {
-                        Text("至少 2 条记录后显示趋势图", color = TextSecondary, fontSize = 11.sp)
+                        dailyMah
+                    }
+                }
+                val dailyTotalMah = dailyMah.sumOf { it.second.toDouble() }
+                val dailyTotalPct = dailyBars.sumOf { it.second.toDouble() }
+                val dailyCaption = if (mahForPower > 0) {
+                    "7 天合计 %.0f%% · %.1fk mAh".format(dailyTotalPct, dailyTotalMah / 1000.0)
+                } else {
+                    "7 天合计 %.1fk mAh".format(dailyTotalMah / 1000.0)
+                }
+                GlassCard(modifier = Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "趋势统计",
+                            color = GlassText,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            TrendChip("上次充电", trendTab == 0) { trendTab = 0 }
+                            TrendChip("7天充电量", trendTab == 1) { trendTab = 1 }
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    // 两页共用同一行标题、同一高度图表、同一行小结，切换时淡入淡出 + 上下伸缩
+                    Text(
+                        text = when (trendTab) {
+                            0 -> lastCharge?.let {
+                                "上次充电 ${formatTime(it.chargeStartTime)} → ${formatTime(it.chargeEndTime)} 的功率曲线"
+                            } ?: "还没有完成的充电记录"
+                            else -> "近 7 天每天充入量占综合容量的百分比"
+                        },
+                        color = TextSecondary,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    AnimatedContent(
+                        targetState = trendTab,
+                        transitionSpec = {
+                            (fadeIn(tween(220)) + expandVertically(tween(220))) togetherWith
+                                (fadeOut(tween(140)) + shrinkVertically(tween(160)))
+                        },
+                        label = "trendChart"
+                    ) { tab ->
+                        if (tab == 0) {
+                            if (lastPowerPoints.size >= 2) {
+                                MinuteCurveChart(
+                                    points = lastPowerPoints,
+                                    unit = "W",
+                                    accent = AccentCyan,
+                                    height = 160.dp,
+                                    valueStep = 10f,
+                                    xStepMin = 5,
+                                    endAtLast = true,
+                                    caption = "累计充入 %.0f%% · 用时 %.0f 分钟".format(chargePctTotal, chargeMinutes)
+                                )
+                            } else {
+                                Text(
+                                    "上次充电没有采到采样点（充电 10 秒以上才有），换「7天充电量」看历史",
+                                    color = TextSecondary,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        } else {
+                            DailyBarChart(
+                                bars = dailyBars,
+                                unit = dailyUnit,
+                                accent = AccentMint,
+                                height = 160.dp,
+                                caption = dailyCaption
+                            )
+                        }
                     }
 
                     Spacer(Modifier.height(14.dp))
@@ -404,23 +534,58 @@ fun DeviceDetailScreen(
                         Text("还没有已完成记录。插上充电器会自动开始，拔掉自动结束。", color = TextSecondary, fontSize = 12.sp)
                     }
                 }
-                records.forEach { record ->
-                    Spacer(Modifier.height(10.dp))
-                    val fallbackMah = calibratedFullMah
-                        ?.let { it * (record.afterBattery - record.beforeBattery) / 100.0 }
-                        ?.takeIf { it > 0.5 }
-                    RecordRow(
+                // 默认只铺当天的记录，更早的收进一个可展开的卡片
+                val todayRecords = records.filter { it.chargeEndTime >= todayStart }
+                val olderRecords = records.filter { it.chargeEndTime < todayStart }
+                var showOlderRecords by remember { mutableStateOf(false) }
+                val listMah = calibratedFullMah ?: (device?.capacityMah ?: 0).toDouble()
+                val onDeleteRecord: (BatteryRecord) -> Unit = { rec ->
+                    scope.launch {
+                        dao.deleteSamples(rec.id)
+                        dao.deleteRecord(rec)
+                    }
+                }
+                todayRecords.forEach { record ->
+                    RecordListItem(
                         record = record,
-                        effectiveMah = calibratedFullMah ?: (device?.capacityMah ?: 0).toDouble(),
-                        chargedMah = record.chargedMah.takeIf { it > 0.5 } ?: fallbackMah,
+                        effectiveMah = listMah,
+                        calibratedFullMah = calibratedFullMah,
                         onOpenCurve = { curveRecordId = record.id },
-                        onDelete = {
-                            scope.launch {
-                                dao.deleteSamples(record.id)
-                                dao.deleteRecord(record)
-                            }
-                        }
+                        onDelete = { onDeleteRecord(record) }
                     )
+                }
+                if (olderRecords.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    GlassCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { showOlderRecords = !showOlderRecords }
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "更早的记录",
+                                color = GlassText,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "${olderRecords.size} 条 · " + if (showOlderRecords) "收起 ⌃" else "展开 ⌄",
+                                color = AccentCyan,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                    if (showOlderRecords) {
+                        olderRecords.forEach { record ->
+                            RecordListItem(
+                                record = record,
+                                effectiveMah = listMah,
+                                calibratedFullMah = calibratedFullMah,
+                                onOpenCurve = { curveRecordId = record.id },
+                                onDelete = { onDeleteRecord(record) }
+                            )
+                        }
+                    }
                 }
 
                 if (summary.cycles.isNotEmpty()) {
@@ -759,7 +924,7 @@ private fun ChargeCurveDialog(recordId: Long, dao: BatteryDao, onDismiss: () -> 
                     Text("功率 / 时间（W）", color = GlassText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(6.dp))
                     if (powerPoints.size >= 2) {
-                        GlassLineChart(points = powerPoints, unit = "W", height = 150.dp)
+                        MinuteCurveChart(points = powerPoints, unit = "W", height = 160.dp)
                     } else {
                         Text("功率采样点不足 2 个，充电 10 秒以上就会开始画线", color = TextSecondary, fontSize = 11.sp)
                     }
@@ -768,7 +933,7 @@ private fun ChargeCurveDialog(recordId: Long, dao: BatteryDao, onDismiss: () -> 
                     Text("电流 / 时间（A）", color = GlassText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(6.dp))
                     if (currentPoints.size >= 2) {
-                        GlassLineChart(points = currentPoints, unit = "A", accent = SysTeal, height = 150.dp)
+                        MinuteCurveChart(points = currentPoints, unit = "A", accent = SysTeal, height = 160.dp, valueStep = 1f)
                     } else {
                         Text("没有采到电流数据（部分机型不上报实时电流）", color = TextSecondary, fontSize = 11.sp)
                     }
@@ -777,7 +942,7 @@ private fun ChargeCurveDialog(recordId: Long, dao: BatteryDao, onDismiss: () -> 
                     Text("温度 / 时间（℃）", color = GlassText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(6.dp))
                     if (tempPoints.size >= 2) {
-                        GlassLineChart(points = tempPoints, unit = "℃", accent = SysOrange, height = 150.dp)
+                        MinuteCurveChart(points = tempPoints, unit = "℃", accent = SysOrange, height = 160.dp)
                     } else {
                         Text("没有采到温度数据（部分机型只上报电池温度）", color = TextSecondary, fontSize = 11.sp)
                     }
@@ -1005,4 +1170,46 @@ private fun CapacityCalibrationCard(
             )
         }
     }
+}
+
+/** 趋势统计右上角的小分段按钮（三段：上次充电 / 7天充电量 / 日功率） */
+@Composable
+private fun TrendChip(text: String, selected: Boolean, onClick: () -> Unit) {
+    val mono = LocalMono.current
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(if (selected) mono.accent.copy(alpha = 0.18f) else mono.surfaceElevated)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 5.dp)
+    ) {
+        Text(
+            text = text,
+            color = if (selected) mono.accent else mono.secondary,
+            fontSize = 10.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+        )
+    }
+}
+
+/** 一条充电记录：卡片 + 充入 mAh 回退口径，列表和折叠区共用 */
+@Composable
+private fun RecordListItem(
+    record: BatteryRecord,
+    effectiveMah: Double,
+    calibratedFullMah: Double?,
+    onOpenCurve: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Spacer(Modifier.height(10.dp))
+    val fallbackMah = calibratedFullMah
+        ?.let { it * (record.afterBattery - record.beforeBattery) / 100.0 }
+        ?.takeIf { it > 0.5 }
+    RecordRow(
+        record = record,
+        effectiveMah = effectiveMah,
+        chargedMah = record.chargedMah.takeIf { it > 0.5 } ?: fallbackMah,
+        onOpenCurve = onOpenCurve,
+        onDelete = onDelete
+    )
 }
