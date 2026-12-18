@@ -164,10 +164,6 @@ fun DeviceDetailScreen(
         if (isPhone) calib?.gaugeFullMah else null,
         if (isPhone) calib?.fusedFullMah else null
     )
-    // 健康度是标定结果：综合容量 ÷ 标称容量（没有标定或标称时为空）
-    val calibratedHealth: Int? = device?.capacityMah?.takeIf { it > 0 }?.let { nominal ->
-        calibratedFullMah?.takeIf { it > 0 }?.let { Math.round(it / nominal * 100).toInt().coerceIn(1, 150) }
-    }
     val charging = isPhone && battery.charging
     val overdue = !charging && currentPercent != null && currentPercent <= BATTERY_TARGET
     val nextCharge = if (!charging && currentPercent != null) {
@@ -277,12 +273,6 @@ fun DeviceDetailScreen(
                             modifier = Modifier.weight(1f)
                         )
                         Metric(
-                            label = "健康度",
-                            value = calibratedHealth?.let { "$it%" } ?: "--",
-                            modifier = Modifier.weight(1f),
-                            accent = AccentMint
-                        )
-                        Metric(
                             label = "实际能量",
                             value = calibratedFullMah?.takeIf { it > 0 }?.let { "%.1f Wh".format(batteryWh(it)) } ?: "--",
                             modifier = Modifier.weight(1f)
@@ -301,7 +291,7 @@ fun DeviceDetailScreen(
                         text = if (dev == null || dev.capacityMah <= 0)
                             "填写容量后可算出平均充电功率：补充能量 ÷ 充电时长"
                         else
-                            "功率 = 综合容量 × 3.85V ÷ 1000 × 电量增幅 ÷ 100 ÷ 充电时长；健康度按综合容量 ÷ 标称容量自动推算",
+                            "功率 = 综合容量 × 3.85V ÷ 1000 × 电量增幅 ÷ 100 ÷ 充电时长",
                         color = TextSecondary,
                         fontSize = 10.sp
                     )
@@ -881,7 +871,7 @@ private fun CapacityCalibrationCard(
                 accent = AccentMint
             )
             Metric(
-                label = "健康度",
+                label = "预测健康度",
                 value = when {
                     health != null -> "$health%"
                     nominal <= 0 -> "需填标称"
@@ -949,7 +939,7 @@ private fun CapacityCalibrationCard(
                 }
                 if (health != null) {
                     if (isNotEmpty()) append("\n")
-                    append("健康度推算：%.0f mAh ÷ %d mAh = %d%%".format(fused ?: 0.0, nominal, health))
+                    append("预测健康度：%.0f mAh ÷ %d mAh = %d%%".format(fused ?: 0.0, nominal, health))
                 }
             }
             if (detailText.isNotEmpty()) {
