@@ -1,6 +1,12 @@
 package com.battery.tracker.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -23,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -33,8 +41,10 @@ import com.battery.tracker.data.BatteryRecord
 import com.battery.tracker.data.DischargeRecord
 import com.battery.tracker.util.DeviceBattery
 import com.battery.tracker.util.ScreenState
+import com.battery.tracker.util.CHARGE_CYCLE_RESET_PERCENT
 import com.battery.tracker.util.TodayDischarge
 import com.battery.tracker.util.computeTodayDischarge
+import com.battery.tracker.util.formatClock
 import com.battery.tracker.util.formatHours
 import com.battery.tracker.util.formatTime
 import com.battery.tracker.util.splitHoursMinutes
@@ -100,93 +110,168 @@ fun DischargeStatsPane(
 
 @Composable
 private fun TodayDischargeCard(today: TodayDischarge, now: Long, screenSupported: Boolean) {
-    val (hours, minutes) = splitHoursMinutes(today.usedMillis)
+    val sinceReset = today.windowStart > 0 && today.windowStart != today.dayStart
+    val (hours, minutes) = splitHoursMinutes(if (sinceReset) today.sinceResetMillis else today.usedMillis)
+    var showHelp by remember { mutableStateOf(false) }
+    // 气泡 5 秒后自己消失
+    LaunchedEffect(showHelp) {
+        if (showHelp) {
+            kotlinx.coroutines.delay(5_000L)
+            showHelp = false
+        }
+    }
     GlassCard(modifier = Modifier.fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.Top) {
-            Column(Modifier.weight(1f)) {
-                Text("今天已使用", color = TextSecondary, fontSize = 12.sp)
-                Spacer(Modifier.height(4.dp))
-                Row {
-                    Text(
-                        "$hours",
-                        style = TitleStyle.copy(fontSize = 30.sp, lineHeight = 34.sp),
-                        modifier = Modifier.alignByBaseline()
+        Box {
+            Column {
+                Row(verticalAlignment = Alignment.Top) {
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = if (sinceReset) "上次充电后已使用" else "今天已使用",
+                                color = TextSecondary,
+                                fontSize = 12.sp
+                            )
+                            Spacer(Modifier.size(5.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(15.dp)
+                                    .clip(CircleShape)
+                                    .border(BorderStroke(1.dp, TextTertiary), CircleShape)
+                                    .clickable { showHelp = !showHelp },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("?", color = TextSecondary, fontSize = 9.sp, lineHeight = 9.sp)
+                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Row {
+                            Text(
+                                "$hours",
+                                style = TitleStyle.copy(fontSize = 30.sp, lineHeight = 34.sp),
+                                modifier = Modifier.alignByBaseline()
+                            )
+                            Text(
+                                " 时 ",
+                                color = TextSecondary,
+                                fontSize = 13.sp,
+                                modifier = Modifier.alignByBaseline()
+                            )
+                            Text(
+                                "$minutes",
+                                style = TitleStyle.copy(fontSize = 30.sp, lineHeight = 34.sp),
+                                modifier = Modifier.alignByBaseline()
+                            )
+                            Text(
+                                " 分",
+                                color = TextSecondary,
+                                fontSize = 13.sp,
+                                modifier = Modifier.alignByBaseline()
+                            )
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(top = 4.dp)
+                    ) {
+                        LegendDot(AccentCyan)
+                        Spacer(Modifier.size(5.dp))
+                        Text("耗电", color = TextSecondary, fontSize = 12.sp)
+                        Spacer(Modifier.size(14.dp))
+                        LegendDot(AccentMint)
+                        Spacer(Modifier.size(5.dp))
+                        Text("充电", color = TextSecondary, fontSize = 12.sp)
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+
+                if (today.points.size >= 2) {
+                    DischargeDayChart(
+                        points = today.points,
+                        windowStart = today.windowStart,
+                        now = now,
+                        clockLabels = !sinceReset
                     )
-                    Text(
-                        " 时 ",
-                        color = TextSecondary,
-                        fontSize = 13.sp,
-                        modifier = Modifier.alignByBaseline()
+                } else {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().height(120.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("这段时间的数据还太少，用一会儿就会画出曲线", color = TextSecondary, fontSize = 12.sp)
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    today.screenOnMillis?.let { sm ->
+                        Metric(
+                            label = "亮屏使用",
+                            value = formatFriendlyDuration(sm),
+                            modifier = Modifier.weight(1.25f),
+                            accent = AccentMint
+                        )
+                    }
+                    Metric(
+                        label = "单日耗电",
+                        value = "${today.drainedPercent}%",
+                        modifier = Modifier.weight(1f)
                     )
-                    Text(
-                        "$minutes",
-                        style = TitleStyle.copy(fontSize = 30.sp, lineHeight = 34.sp),
-                        modifier = Modifier.alignByBaseline()
-                    )
-                    Text(
-                        " 分",
-                        color = TextSecondary,
-                        fontSize = 13.sp,
-                        modifier = Modifier.alignByBaseline()
+                    Metric(
+                        label = "充电次数",
+                        value = "${today.chargeCount} 次",
+                        modifier = Modifier.weight(1f),
+                        accent = AccentCyan
                     )
                 }
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(top = 4.dp)
-            ) {
-                LegendDot(AccentCyan)
-                Spacer(Modifier.size(5.dp))
-                Text("耗电", color = TextSecondary, fontSize = 12.sp)
-                Spacer(Modifier.size(14.dp))
-                LegendDot(AccentMint)
-                Spacer(Modifier.size(5.dp))
-                Text("充电", color = TextSecondary, fontSize = 12.sp)
-            }
-        }
-
-        Spacer(Modifier.height(12.dp))
-
-        if (today.points.size >= 2) {
-            DischargeDayChart(points = today.points, dayStart = today.dayStart, now = now)
-        } else {
-            Box(
-                modifier = Modifier.fillMaxWidth().height(120.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("今天的数据还太少，用一会儿就会画出曲线", color = TextSecondary, fontSize = 12.sp)
-            }
-        }
-
-        Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            today.screenOnMillis?.let { sm ->
-                Metric(
-                    label = "亮屏使用",
-                    value = formatFriendlyDuration(sm),
-                    modifier = Modifier.weight(1.25f),
-                    accent = AccentMint
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = (
+                        if (sinceReset) {
+                            "大数字是距上次充电到达 ≥${CHARGE_CYCLE_RESET_PERCENT}% 的时刻（${formatClock(today.windowStart)}）到现在的使用时长，跨天也算；曲线从该时刻重新算起，蓝线耗电、绿线充电；" +
+                                "中间的点线表示那段没有采样（App 被系统省电清退时会这样）。"
+                        } else {
+                            "曲线取自今天 00:00 至现在的采样：蓝线耗电、绿线充电；充电到达 ≥${CHARGE_CYCLE_RESET_PERCENT}% 才会开启新的一轮曲线。"
+                        } +
+                            "单日耗电是今天各段使用的电量降幅之和。" +
+                            (if (screenSupported) "亮屏使用按「亮屏且已解锁」累计。"
+                            else "本机识别不到亮屏 / 解锁状态，不显示亮屏使用。")
+                        ),
+                    color = TextSecondary,
+                    fontSize = 10.sp
                 )
             }
-            Metric(
-                label = "单日耗电",
-                value = "${today.drainedPercent}%",
-                modifier = Modifier.weight(1f)
-            )
-            Metric(
-                label = "充电次数",
-                value = "${today.chargeCount} 次",
-                modifier = Modifier.weight(1f),
-                accent = AccentCyan
+
+            // 悬浮气泡：点问号出现，5 秒后自动收起，也可以再点一下关掉
+            HelpBubble(visible = showHelp, onClick = { showHelp = false })
+        }
+    }
+}
+
+@Composable
+private fun HelpBubble(visible: Boolean, onClick: () -> Unit) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(animationSpec = tween(140)),
+        exit = fadeOut(animationSpec = tween(180)),
+        modifier = Modifier.padding(start = 2.dp, top = 26.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .widthIn(max = 250.dp)
+                .shadow(14.dp, RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(14.dp))
+                .background(AppleSurfaceElevated)
+                .border(BorderStroke(0.8.dp, AppleSeparator), RoundedCornerShape(14.dp))
+                .clickable(onClick = onClick)
+                .padding(horizontal = 13.dp, vertical = 10.dp)
+        ) {
+            Text(
+                text = "距上次充电到达 ≥${CHARGE_CYCLE_RESET_PERCENT}% 电量的时刻，到现在的使用时长（跨天也算）。",
+                color = GlassText,
+                fontSize = 12.sp,
+                lineHeight = 18.sp
             )
         }
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "曲线取自今天 00:00 至现在的采样：蓝线耗电、绿线充电；单日耗电是今天各段使用的电量降幅之和。" +
-                (if (screenSupported) "亮屏使用按「亮屏且已解锁」累计。" else "本机识别不到亮屏 / 解锁状态，不显示亮屏使用。"),
-            color = TextSecondary,
-            fontSize = 10.sp
-        )
     }
 }
 

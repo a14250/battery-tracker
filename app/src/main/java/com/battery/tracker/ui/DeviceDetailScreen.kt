@@ -67,6 +67,7 @@ import com.battery.tracker.util.CapacityStats
 import com.battery.tracker.util.DeviceBattery
 import com.battery.tracker.util.ScreenState
 import com.battery.tracker.util.TodayDischarge
+import com.battery.tracker.util.CHARGE_CYCLE_RESET_PERCENT
 import com.battery.tracker.util.computeTodayDischarge
 import com.battery.tracker.util.startOfToday
 import java.text.SimpleDateFormat
@@ -123,14 +124,45 @@ fun DeviceDetailScreen(
     LaunchedEffect(deviceId, records, session, dischargeRecords, todayRefreshKey, battery.percent) {
         val nowMs = System.currentTimeMillis()
         val dayStart = startOfToday(nowMs)
+        val allRecords = if (session != null) records + listOf(session!!) else records
+        // 「上次充电后」的起点 = 上次充电到达 ≥79% 后【拔电开始用】的那一刻，大数字 = 那一刻到现在。
+        // 正在充电的会话不算（还没拔电开始用）。
+        // 三个信号取最近的一个，避免充电记录没写全（采样只记到 78%、记录未收尾）时起点退到更早的充电：
+        //   ① 放电记录 startPercent ≥79 的最近一条的开始时刻（最贴近「拔电」）
+        //   ② 充电记录 afterBattery ≥79 的最近一条的拔电时刻
+        //   ③ 充电采样 percent ≥79 的最近一次采样时刻（老数据没有 ①② 时兜底）
+        val activeSessionId = session?.id
+        val fallbackFrom = dayStart - 30L * 24 * 3_600_000L
+        val chargeSamplesWin = withContext(Dispatchers.IO) {
+            dao.chargeSamplesBetween(deviceId, fallbackFrom, nowMs)
+        }
+        val fromDischarge = dischargeRecords.asSequence()
+            .filter { it.startTime in 1..nowMs && it.startPercent >= CHARGE_CYCLE_RESET_PERCENT }
+            .maxOfOrNull { it.startTime }
+        val fromChargeEnd = allRecords.asSequence()
+            .filter {
+                it.id != activeSessionId && it.chargeEndTime in 1..nowMs &&
+                    it.afterBattery >= CHARGE_CYCLE_RESET_PERCENT
+            }
+            .maxOfOrNull { it.chargeEndTime }
+        val fromSample = chargeSamplesWin.asSequence()
+            .filter {
+                it.sessionId != activeSessionId && it.ts in 1..nowMs &&
+                    it.percent >= CHARGE_CYCLE_RESET_PERCENT
+            }
+            .maxOfOrNull { it.ts }
+        val cycleStart = listOfNotNull(fromDischarge, fromChargeEnd, fromSample).maxOrNull()
+        // 曲线窗口：有起点就从起点画（可能在昨天/更早），没有就从今天 00:00
+        val winStart = cycleStart ?: dayStart
         val (chargeSamples, dischargeSamples) = withContext(Dispatchers.IO) {
-            dao.chargeSamplesBetween(deviceId, dayStart, nowMs) to
-                dao.dischargeSamplesBetween(deviceId, dayStart, nowMs)
+            dao.chargeSamplesBetween(deviceId, winStart, nowMs) to
+                dao.dischargeSamplesBetween(deviceId, winStart, nowMs)
         }
         todayStat = computeTodayDischarge(
             now = nowMs,
             dayStart = dayStart,
-            chargeRecords = if (session != null) records + listOf(session!!) else records,
+            windowStart = cycleStart ?: dayStart,
+            chargeRecords = allRecords,
             dischargeRecords = dischargeRecords,
             chargeSamples = chargeSamples,
             dischargeSamples = dischargeSamples,
@@ -194,7 +226,13 @@ fun DeviceDetailScreen(
     val currentPercent: Int? = when {
         isPhone && battery.available -> battery.percent
         !isPhone -> latestRecord?.let {
-            estimatedPercentSince(it.afterBattery, it.chargeEndTime, rate, now)
+            estimatedPercentSince(
+                anchorPercent = it.afterBattery,
+                anchorTs = it.chargeEndTime,
+                recentRate = summary.lastCycle?.percentPerHour,
+                avgRate = rate,
+                now = now
+            )
         }
         else -> null
     }

@@ -373,7 +373,15 @@ private fun DeviceCard(
         battery.percent
     } else null
     val estimatedPercent = livePercent ?: if (device.type != "phone") {
-        latest?.let { estimatedPercentSince(it.afterBattery, it.chargeEndTime, summary.avgPercentPerHour, now) }
+        latest?.let {
+            estimatedPercentSince(
+                anchorPercent = it.afterBattery,
+                anchorTs = it.chargeEndTime,
+                recentRate = lastCycle?.percentPerHour,
+                avgRate = summary.avgPercentPerHour,
+                now = now
+            )
+        }
     } else null
     val charging = device.type == "phone" && battery?.charging == true
     val nextCharge = if (!charging && estimatedPercent != null) {
@@ -398,13 +406,22 @@ private fun DeviceCard(
                 )
             }
             Column(horizontalAlignment = Alignment.End) {
+                // 非手机设备：大数字直接显示回推电量；手机显示实时电量
+                val bigPercent = estimatedPercent ?: latest?.afterBattery
                 Text(
-                    text = if (latest != null) "${latest.afterBattery}%" else "--",
+                    text = if (bigPercent != null) "$bigPercent%" else "--",
                     color = accent,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold
                 )
-                Text("上次拔电", color = TextSecondary, fontSize = 10.sp)
+                Text(
+                    text = when {
+                        device.type == "phone" -> "实时电量"
+                        estimatedPercent != null -> "回推电量"
+                        else -> "上次拔电"
+                    },
+                    color = TextSecondary, fontSize = 10.sp
+                )
             }
         }
 

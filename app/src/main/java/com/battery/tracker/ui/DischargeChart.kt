@@ -33,9 +33,11 @@ import com.battery.tracker.util.DayPoint
 @Composable
 fun DischargeDayChart(
     points: List<DayPoint>,
-    dayStart: Long,
+    windowStart: Long,
     now: Long,
     modifier: Modifier = Modifier,
+    /** 从今天 00:00 起画（时钟刻度）；false 时按「距上次充电多少小时」画（0h、2h…） */
+    clockLabels: Boolean = false,
     height: Dp = 210.dp
 ) {
     val mono = LocalMono.current
@@ -49,8 +51,8 @@ fun DischargeDayChart(
     val axisStyle = TextStyle(color = labelColor, fontSize = 9.sp)
 
     Canvas(modifier.fillMaxWidth().height(height)) {
-        val dayEnd = dayStart + 24L * 3_600_000L
-        val span = 24L * 3_600_000L
+        val span = if (clockLabels) 24L * 3_600_000L else (now - windowStart).coerceAtLeast(3_600_000L)
+        val hours = span / 3_600_000.0
 
         val labels = listOf("100%", "75%", "50%", "25%", "0%")
         val layouts = labels.map { measurer.measure(AnnotatedString(it), axisStyle) }
@@ -64,7 +66,7 @@ fun DischargeDayChart(
         val plotRight = padLeft + plotW
 
         fun xOf(ts: Long): Float =
-            padLeft + plotW * ((ts - dayStart).toDouble() / span.toDouble()).toFloat().coerceIn(0f, 1f)
+            padLeft + plotW * ((ts - windowStart).toDouble() / span.toDouble()).toFloat().coerceIn(0f, 1f)
 
         fun yOf(pct: Int): Float =
             padTop + plotH * (1f - pct.coerceIn(0, 100) / 100f)
@@ -88,21 +90,29 @@ fun DischargeDayChart(
             )
         }
 
-        // 竖向网格：每 6 小时一条
-        for (f in listOf(0.25f, 0.5f, 0.75f)) {
-            val x = padLeft + plotW * f
+        // 竖向网格：整天按 6 小时一条，回溯窗口按 2 小时一条（太密就放宽）
+        val stepH = when {
+            clockLabels -> 6.0
+            hours <= 12 -> 2.0
+            hours <= 24 -> 4.0
+            else -> 6.0
+        }
+        var hh = stepH
+        while (hh < hours) {
+            val x = xOf(windowStart + (hh * 3_600_000).toLong())
             drawLine(
                 color = vGridColor,
                 start = Offset(x, padTop),
                 end = Offset(x, padTop + plotH),
                 strokeWidth = 1f
             )
+            hh += stepH
         }
 
         // 按「充电 / 耗电 + 会话」分组：不同会话不连线；组内间隔过大断开
         val maxGapCharge = 5 * 60_000L
         val maxGapDischarge = 45 * 60_000L
-        val segments = ArrayList<Pair<Boolean, List<DayPoint>>>()
+        val runs = ArrayList<Pair<Boolean, List<DayPoint>>>()
         points.groupBy { it.charging to it.sessionId }.values.forEach { group ->
             val charging = group.first().charging
             val limit = if (charging) maxGapCharge else maxGapDischarge
@@ -112,19 +122,47 @@ fun DischargeDayChart(
             sorted.forEach { p ->
                 val last = prev
                 if (last != null && p.ts - last > limit && cur.isNotEmpty()) {
-                    segments.add(charging to smoothDayAnchors(cur))
+                    runs.add(charging to smoothDayAnchors(cur))
                     cur.clear()
                 }
                 cur.add(p)
                 prev = p.ts
             }
-            if (cur.isNotEmpty()) segments.add(charging to smoothDayAnchors(cur))
+            if (cur.isNotEmpty()) runs.add(charging to smoothDayAnchors(cur))
         }
 
         val baseline = yOf(0)
-        // 转成像素坐标（并裁到当天范围内）
-        val plotted = segments.map { (charging, seg) ->
-            charging to seg.filter { it.ts in dayStart..dayEnd }.map { Offset(xOf(it.ts), yOf(it.percent)) }
+        // 转成像素坐标（并裁到窗口范围内）
+        val plotted = runs.map { (charging, seg) ->
+            charging to seg.filter { it.ts in windowStart..(windowStart + span) }
+                .map { Offset(xOf(it.ts), yOf(it.percent)) }
+        }
+
+        // 同一次会话里采样断档：用灰色虚线连过去，并在中间标「无采样 xx 分」，别让曲线凭空少一截
+        for (idx in 1 until plotted.size) {
+            val prevPts = plotted[idx - 1].second
+            val curPts = plotted[idx].second
+            if (prevPts.isEmpty() || curPts.isEmpty()) continue
+            val gapMs = runs[idx].second.first().ts - runs[idx - 1].second.last().ts
+            if (gapMs < 10 * 60_000L) continue
+            val from = prevPts.last()
+            val to = curPts.first()
+            drawLine(
+                color = labelColor.copy(alpha = 0.35f),
+                start = from,
+                end = to,
+                strokeWidth = 1.4.dp.toPx(),
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx()), 0f)
+            )
+            if (to.x - from.x > 70.dp.toPx()) {
+                val mins = (gapMs / 60_000L).toInt()
+                val txt = if (mins >= 60) "无采样 %d时%d分".format(mins / 60, mins % 60) else "无采样 $mins 分"
+                val l = measurer.measure(AnnotatedString(txt), TextStyle(color = labelColor.copy(alpha = 0.75f), fontSize = 8.sp))
+                drawText(
+                    textLayoutResult = l,
+                    topLeft = Offset((from.x + to.x) / 2f - l.size.width / 2f, (from.y + to.y) / 2f - l.size.height - 6.dp.toPx())
+                )
+            }
         }
 
         // 面积（渐变，从线往下沉到 0%）
@@ -166,8 +204,8 @@ fun DischargeDayChart(
         }
 
         // 末端圆环标记（最近一个点）
-        val lastDayPoint = segments.flatMap { it.second }.maxByOrNull { it.ts }
-        if (lastDayPoint != null && lastDayPoint.ts in dayStart..dayEnd) {
+        val lastDayPoint = runs.flatMap { it.second }.maxByOrNull { it.ts }
+        if (lastDayPoint != null && lastDayPoint.ts in windowStart..(windowStart + span)) {
             val c = Offset(xOf(lastDayPoint.ts), yOf(lastDayPoint.percent))
             val color = if (lastDayPoint.charging) chargeColor else dischargeColor
             drawCircle(color = color, radius = 7.dp.toPx(), center = c)
@@ -175,15 +213,30 @@ fun DischargeDayChart(
             drawCircle(color = color, radius = 2.dp.toPx(), center = c)
         }
 
-        // 底部时间刻度：完整一天 00:00 / 06:00 / 12:00 / 18:00 / 24:00
+        // 底部刻度
         val tickTop = size.height - padBottom + 5.dp.toPx()
-        val ticks = listOf("00:00", "06:00", "12:00", "18:00", "24:00")
-        ticks.forEachIndexed { index, text ->
+        val ticks = if (clockLabels) {
+            listOf("00:00", "06:00", "12:00", "18:00", "24:00").mapIndexed { i, t -> i / 4f to t }
+        } else {
+            val out = ArrayList<Pair<Float, String>>()
+            var h = 0.0
+            while (h <= hours + 1e-6) {
+                out.add((h / hours).toFloat() to "%dh".format(h.toInt()))
+                h += stepH
+            }
+            // 末端补一个「现在」的整点标签（不重复时）
+            val lastH = hours.toInt()
+            if (out.last().second != "${lastH}h" && lastH > 0) {
+                out.removeAt(out.lastIndex)
+                out.add((lastH / hours).toFloat() to "${lastH}h")
+            }
+            out
+        }
+        ticks.forEachIndexed { index, (f, text) ->
             val layout = measurer.measure(AnnotatedString(text), axisStyle)
-            val f = index / 4f
             val x = when (index) {
                 0 -> padLeft
-                4 -> plotRight - layout.size.width
+                ticks.lastIndex -> plotRight - layout.size.width
                 else -> padLeft + plotW * f - layout.size.width / 2f
             }
             drawText(textLayoutResult = layout, topLeft = Offset(x, tickTop))

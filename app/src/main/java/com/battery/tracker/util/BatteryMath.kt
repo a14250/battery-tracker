@@ -126,18 +126,41 @@ fun predictNextChargeTime(now: Long, rate: Double?, current: Int, target: Int): 
  * 没有实时电量读数的设备（手表、平板、耳机盒等）回推当前电量。
  *
  * 手上没有这块设备的电量计，只能用「最近一次拔电电量」当锚点，
- * 乘上平均耗电速率推算到此刻还剩多少。锚点越新越准；
+ * 乘上耗电速率推算到此刻还剩多少。锚点越新越准；
  * 电量回推到 0 就截断，表示「按这个速率早该充了」。
+ *
+ * 优化点（v1.39）：
+ * 1. 速率不再只用全局平均，优先用最近一个有效周期的速率，全局平均做兜底，
+ *    避免早期异常周期把长期平均拉偏；
+ * 2. 锚点之后的时间越长，对历史速率的可信度越低，按时间做指数衰减，
+ *    防止静置很久后被线性外推成离谱的负值；
+ * 3. 超过「按锚点电量 + 平均速率可支撑时长」的 1.5 倍仍未记录新周期，
+ *    直接判定为「早该充电」，回推值压到 0，不再硬算。
  *
  * @param anchorPercent 最近一次拔电时的电量（1..100）
  * @param anchorTs 最近一次拔电的时间戳
- * @param rate 平均耗电速率（%/h）
+ * @param recentRate 最近一个有效周期的耗电速率（%/h），没有则传 null
+ * @param avgRate 全部有效周期的平均耗电速率（%/h）
  */
-fun estimatedPercentSince(anchorPercent: Int, anchorTs: Long, rate: Double?, now: Long): Int? {
+fun estimatedPercentSince(
+    anchorPercent: Int,
+    anchorTs: Long,
+    recentRate: Double?,
+    avgRate: Double?,
+    now: Long
+): Int? {
     if (anchorPercent !in 1..100) return null
-    if (rate == null || rate <= 0.0) return null
+    val rate = recentRate?.takeIf { it > 0.0 } ?: avgRate?.takeIf { it > 0.0 } ?: return null
     if (anchorTs <= 0L || now <= anchorTs) return anchorPercent
-    val dropped = rate * hoursBetween(anchorTs, now)
+    val elapsedH = hoursBetween(anchorTs, now)
+    // 衰减：锚点越久，越不敢完全相信历史速率；半衰期 72 小时
+    val weight = Math.exp(-elapsedH / 72.0)
+    val effectiveRate = rate * (0.55 + 0.45 * weight)
+    val dropped = effectiveRate * elapsedH
+    // 理论可撑时长：按锚点电量 / 平均速率；超过 1.5 倍还没新记录就视为该充了
+    val avg = avgRate?.takeIf { it > 0.0 } ?: rate
+    val maxHours = (anchorPercent / avg) * 1.5
+    if (elapsedH > maxHours) return 0
     return (anchorPercent - dropped).coerceIn(0.0, 100.0).toInt()
 }
 
