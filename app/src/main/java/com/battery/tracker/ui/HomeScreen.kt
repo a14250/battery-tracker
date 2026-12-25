@@ -14,16 +14,25 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.material3.Icon
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -33,12 +42,15 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextOverflow
 import com.battery.tracker.util.WatcherPrefs
 import com.battery.tracker.util.DeviceIcons
 import androidx.compose.ui.unit.sp
@@ -94,67 +106,26 @@ fun HomeScreen(dao: BatteryDao, onNavigate: (Page) -> Unit) {
         }
     }
 
-    LiquidBackground {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(horizontal = 16.dp)
-        ) {
-            Spacer(Modifier.height(6.dp))
+    val watching = WatcherPrefs.isEnabled(LocalContext.current)
 
-            Row(verticalAlignment = Alignment.Bottom) {
-                Column(Modifier.weight(1f)) {
-                    Text("续航记录", style = TitleStyle)
-                    Spacer(Modifier.height(4.dp))
-                    val watching = WatcherPrefs.isEnabled(LocalContext.current)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            Modifier
-                                .size(6.dp)
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(if (watching) AccentMint else TextTertiary)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = if (watching) "后台监测中，插电自动开始" else "插电自动开始 · 拔电自动结束",
-                            style = FootnoteStyle.copy(
-                                color = if (watching) AccentMint else TextSecondary
-                            )
-                        )
-                    }
-                }
-                // 右上角只用两枚中性胶囊，颜色留给「状态」而不是装饰
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(AppleSurfaceElevated)
-                        .padding(horizontal = 12.dp, vertical = 7.dp)
-                ) {
-                    Text(
-                        text = "${devices.size} 台",
-                        color = TextSecondary,
-                        fontSize = 12.sp,
-                        letterSpacing = 0.2.sp
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(AppleSurfaceElevated)
-                        .clickableNoRipple { onNavigate(Page.Settings) },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("⚙", color = TextSecondary, fontSize = 15.sp)
-                }
-            }
+    // 悬浮玻璃栏是「盖在内容之上」的兄弟层：内容从它下面滚过。
+    // 页面结构：Box { LazyColumn（含上/下让位内边距）; GlassTopBar; 底部玻璃操作条 }
+    LiquidBackground {
+        Box(Modifier.fillMaxSize()) {
+            val density = LocalDensity.current
+            val statusTop = with(density) { WindowInsets.statusBars.getTop(this).toDp() }
+            val navBottom = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
+            val barReserve = 64.dp   // 玻璃条高度（48dp 动作 + 上下 8dp 内边距）
 
             LazyColumn(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
-                contentPadding = PaddingValues(vertical = 14.dp)
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = statusTop + 8.dp + barReserve + 12.dp,
+                    bottom = navBottom + 10.dp + barReserve + 16.dp
+                )
             ) {
                 item { BatteryOverviewCard(battery, phoneSummary.avgPercentPerHour, now) }
 
@@ -190,25 +161,69 @@ fun HomeScreen(dao: BatteryDao, onNavigate: (Page) -> Unit) {
                 }
             }
 
-            // 手机插电就自动开始，这里不再放「开始充电」；充电中只留一个手动结束
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                val phone = phoneDevice
-                val session = phoneSession
-                GlassButton(
-                    text = "＋ 添加设备",
-                    modifier = Modifier.weight(1f),
-                    primary = session == null,
-                    onClick = { showAddDevice = true }
-                )
-                if (phone != null && session != null) {
-                    GlassButton(
-                        text = "⏹ 结束充电",
-                        modifier = Modifier.weight(1f),
-                        onClick = { onNavigate(Page.EndCharge(phone.id, session.id)) }
-                    )
+            // ---- 功能层①：悬浮玻璃顶栏（标题 + 监测状态 + 设备数 + 设置） ----
+            GlassTopBar(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 8.dp, start = 12.dp, end = 12.dp)
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "续航记录",
+                            color = GlassText,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "${devices.size} 台",
+                            color = TextSecondary,
+                            fontSize = 12.sp,
+                            maxLines = 1
+                        )
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier
+                                .size(6.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (watching) AccentMint else TextTertiary)
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = if (watching) "后台监测中 · 插电自动开始" else "插电自动开始 · 拔电自动结束",
+                            color = if (watching) AccentMint else TextSecondary,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
+                // 添加设备：全局入口收在顶栏（44dp 命中高，图标 + 短文字）
+                AddDevicePill(onClick = { showAddDevice = true })
+                GlassIconAction(
+                    icon = Icons.Filled.Settings,
+                    contentDescription = "设置",
+                    onClick = { onNavigate(Page.Settings) },
+                    tint = GlassText
+                )
             }
-            Spacer(Modifier.height(12.dp))
+
+            // ---- 功能层②：底部悬浮玻璃标签栏（充电 / 记录） ----
+            // 「添加设备」和「结束充电」都从底栏移走：添加设备在顶栏，结束充电在充电会话卡里。
+            GlassTabBar(
+                selected = 0,
+                onSelect = { index -> if (index == 1) onNavigate(Page.Records) },
+                charging = phoneSession != null || battery.charging,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(start = 12.dp, end = 12.dp, bottom = 10.dp)
+            )
         }
     }
 
@@ -272,7 +287,7 @@ private fun BatteryOverviewCard(battery: DeviceBattery, rate: Double?, now: Long
                     )
                     Spacer(Modifier.width(10.dp))
                     val statusText = when {
-                        battery.charging -> "⚡ 充电中"
+                        battery.charging -> "充电中"
                         battery.available -> "使用中"
                         else -> "未获取到电量"
                     }
@@ -397,7 +412,7 @@ private fun DeviceCard(
                 Text(device.name, color = GlassText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 Text(
                     text = when {
-                        session != null -> "⚡ 充电中 · 起始 ${session.beforeBattery}%"
+                        session != null -> "充电中 · 起始 ${session.beforeBattery}%"
                         latest == null -> "还没有充电记录"
                         else -> "上次充电 ${formatAgo(latest.chargeEndTime, now)}"
                     },
@@ -521,17 +536,17 @@ fun AddDeviceDialog(
             Text("设备类型", color = TextSecondary, fontSize = 12.sp)
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TagChip(text = "📱 本机", selected = type == "phone") {
+                TagChip(text = "本机", selected = type == "phone") {
                     if (!hasPhone) {
                         type = "phone"
                         if (name.isBlank() || name == "手表") name = "本机"
                     }
                 }
-                TagChip(text = "⌚ 手表", selected = type == "watch") {
+                TagChip(text = "手表", selected = type == "watch") {
                     type = "watch"
                     if (name == "本机") name = ""
                 }
-                TagChip(text = "🧩 其他设备", selected = type == "other") {
+                TagChip(text = "其他设备", selected = type == "other") {
                     type = "other"
                     if (name == "本机") name = ""
                 }
@@ -658,4 +673,46 @@ fun DevicePickerDialog(devices: List<Device>, onDismiss: () -> Unit, onPick: (De
     }
 }
 
-private fun Modifier.clickableNoRipple(onClick: () -> Unit): Modifier = this.clickable { onClick() }
+/**
+ * 顶栏上的「添加设备」胶囊：44dp 命中高、加号矢量图标 + 短文字。
+ * 添加设备属于全局管理，放在顶栏；底栏只留「充电 / 记录」两个主视图切换。
+ */
+@Composable
+private fun AddDevicePill(onClick: () -> Unit) {
+    val mono = LocalMono.current
+    val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (pressed) 0.96f else 1f,
+        animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.62f, stiffness = 520f),
+        label = "addPill"
+    )
+    val shape = RoundedCornerShape(999.dp)
+    Row(
+        modifier = Modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(shape)
+            .background(mono.accentFill)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .padding(start = 10.dp, end = 14.dp, top = 11.dp, bottom = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Filled.Add,
+            contentDescription = null,
+            tint = Color.White,
+            modifier = Modifier.size(16.dp)
+        )
+        Text(
+            text = "添加设备",
+            color = Color.White,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
+    }
+}

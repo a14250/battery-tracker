@@ -146,7 +146,7 @@ fun StartChargeScreen(dao: BatteryDao, deviceId: Long, onDone: () -> Unit) {
                     Spacer(Modifier.height(6.dp))
                     Text(
                         text = if (battery.available && device?.type == "phone")
-                            "本机当前 ${battery.percent}%${if (battery.charging) " · ⚡正在充电" else ""}"
+                            "本机当前 ${battery.percent}%${if (battery.charging) " · 正在充电" else ""}"
                         else "非本机设备电量需手动填写",
                         color = TextSecondary,
                         fontSize = 11.sp
@@ -325,7 +325,7 @@ fun SessionActionCard(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    text = if (session != null) "⚡ 正在充电中" else "充电会话",
+                    text = if (session != null) "正在充电中" else "充电会话",
                     color = GlassText,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold
@@ -344,26 +344,19 @@ fun SessionActionCard(
             }
             Spacer(Modifier.width(10.dp))
             if (session != null) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Brush.horizontalGradient(listOf(AccentMint, AccentCyan)))
-                        .clickable { onEnd() }
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
-                ) {
-                    Text("结束", color = OnAccent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                }
+                // 结束充电从底栏收进会话卡：44dp 命中高的轻量文字动作，不做固定主按钮，避免误触
+                GlassTextAction(
+                    text = "结束充电",
+                    onClick = onEnd,
+                    color = WarnRed
+                )
             } else if (device.type != "phone") {
                 // 手机走插电自动检测，不再提供手动开始；只有手表等无法检测的设备保留入口
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(AppleSurfaceElevated)
-                        .clickable { onStart() }
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
-                ) {
-                    Text("开始充电", color = GlassText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                }
+                GlassTextAction(
+                    text = "开始充电",
+                    onClick = onStart,
+                    color = AccentCyan
+                )
             }
         }
     }

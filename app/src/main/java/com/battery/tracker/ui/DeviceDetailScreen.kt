@@ -21,6 +21,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -250,29 +253,16 @@ fun DeviceDetailScreen(
     } else null
 
     LiquidBackground {
+        Box(Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.safeDrawing)
                 .padding(horizontal = 16.dp)
         ) {
-            Spacer(Modifier.height(6.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                BackHeader(title = device?.name ?: "设备详情", onBack = onBack, modifier = Modifier.weight(1f))
-                Text(
-                    text = "删除设备",
-                    color = WarnRed,
-                    fontSize = 12.sp,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { showDeleteConfirm = true }
-                        .padding(horizontal = 8.dp, vertical = 6.dp)
-                )
-            }
-
-            Spacer(Modifier.height(12.dp))
-
+            // 顶栏是悬浮在内容之上的玻璃条：滚动列从屏幕顶端开始，靠首项留白让开它
             Column(modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                Spacer(Modifier.height(84.dp))
                 SessionActionCard(
                     device = device ?: Device(id = deviceId, name = "设备", type = "watch"),
                     session = session,
@@ -683,7 +673,7 @@ fun DeviceDetailScreen(
                         onClick = onManual
                     )
                     GlassButton(
-                        text = if (session != null) "⏹ 结束充电" else "🔋 开始充电",
+                        text = if (session != null) "结束充电" else "开始充电",
                         modifier = Modifier.weight(1.2f),
                         primary = true,
                         onClick = { if (session != null) session?.let { onEnd(it.id) } else onStart() }
@@ -692,6 +682,37 @@ fun DeviceDetailScreen(
                 Spacer(Modifier.height(12.dp))
             } else {
                 Spacer(Modifier.height(8.dp))
+            }
+        }
+
+            // 功能层：悬浮玻璃顶栏（返回 / 设备名 / 删除）
+            GlassTopBar(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 8.dp, start = 12.dp, end = 12.dp)
+            ) {
+                GlassIconAction(
+                    icon = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "返回",
+                    onClick = onBack,
+                    tint = AccentCyan
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = device?.name ?: "设备详情",
+                    color = GlassText,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                GlassTextAction(
+                    text = "删除",
+                    onClick = { showDeleteConfirm = true },
+                    color = WarnRed
+                )
             }
         }
     }

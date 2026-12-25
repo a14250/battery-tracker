@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
@@ -19,6 +20,8 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
@@ -37,6 +40,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -128,7 +132,7 @@ fun AddRecordScreen(dao: BatteryDao, deviceId: Long, onBack: () -> Unit) {
                             if (device?.type == "phone" && nativeBattery.available) {
                                 Text(
                                     text = "本机当前 ${nativeBattery.percent}%" +
-                                        if (nativeBattery.charging) " · ⚡充电中" else "",
+                                        if (nativeBattery.charging) " · 充电中" else "",
                                     color = TextSecondary,
                                     fontSize = 11.sp
                                 )
@@ -321,20 +325,36 @@ fun AddRecordScreen(dao: BatteryDao, deviceId: Long, onBack: () -> Unit) {
     }
 }
 
+/**
+ * 悬浮玻璃顶栏（功能层）：48dp 圆形返回动作 + 页面标题。
+ * 记录充电 / 开始充电 / 结束充电 / 设置共用，材质与首页顶栏一致。
+ */
 @Composable
 fun BackHeader(title: String, onBack: () -> Unit, modifier: Modifier = Modifier) {
-    Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(14.dp))
-                .background(AppleSurfaceElevated)
-                .clickable { onBack() }
-                .padding(horizontal = 12.dp, vertical = 8.dp)
-        ) {
-            Text("‹ 返回", color = GlassText, fontSize = 13.sp)
-        }
-        Spacer(Modifier.width(12.dp))
-        Text(title, color = GlassText, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .liquidGlass(28.dp)
+            .heightIn(min = 64.dp)
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        GlassIconAction(
+            icon = Icons.AutoMirrored.Filled.ArrowBack,
+            contentDescription = "返回",
+            onClick = onBack,
+            tint = AccentCyan
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = title,
+            color = GlassText,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
     }
 }
 

@@ -270,18 +270,8 @@ fun SettingsScreen(onBack: () -> Unit) {
                 .verticalScroll(rememberScrollState())
         ) {
             Spacer(Modifier.height(6.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "‹ 返回",
-                    color = AccentCyan,
-                    fontSize = 14.sp,
-                    modifier = Modifier
-                        .clickable { onBack() }
-                        .padding(vertical = 8.dp, horizontal = 4.dp)
-                )
-                Spacer(Modifier.weight(1f))
-            }
-            Text("设置", color = GlassText, fontSize = 25.sp, fontWeight = FontWeight.Bold)
+            // 顶栏换成与首页一致的悬浮玻璃条（返回动作 48dp 命中 + 标题），旧的大标题「设置」并入栏内
+            BackHeader(title = "设置", onBack = onBack)
             Spacer(Modifier.height(16.dp))
 
             // ---------- 后台常驻 ----------
