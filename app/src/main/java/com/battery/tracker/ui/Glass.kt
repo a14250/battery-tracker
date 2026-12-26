@@ -308,8 +308,9 @@ fun Metric(
 }
 
 /**
- * 分段控件（充电统计 / 耗电统计）：轨道是深一档的实心槽，选中项是一枚「材质片」——
- * 上亮下暗的竖向渐变 + 亮描边 + 轻柔投影，不再叠第二层玻璃；切换时颜色渐变而非硬切。
+ * 分段控件（记录页五段 / 充电统计 / 耗电统计）：轨道是深一档的实心槽，
+ * 选中项是一枚在段间滑动的液滴（[LiquidSelector]）——沿运动方向轻微拉伸，
+ * 文字墨色被液滴扫过才切换。减少动态效果时直接落位。
  */
 @Composable
 fun GlassSegmented(
@@ -320,69 +321,30 @@ fun GlassSegmented(
 ) {
     val mono = LocalMono.current
     val outerShape = RoundedCornerShape(999.dp)
-    Row(
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .clip(outerShape)
             .background(mono.surfaceElevated)
             .border(1.dp, mono.separator, outerShape)
-            .padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+            .padding(4.dp)
     ) {
-        options.forEachIndexed { index, label ->
-            val selected = index == selectedIndex
-            val interaction = remember { MutableInteractionSource() }
-            val pressed by interaction.collectIsPressedAsState()
-            val scale by animateFloatAsState(
-                targetValue = if (pressed) 0.97f else 1f,
-                animationSpec = spring(dampingRatio = 0.62f, stiffness = 520f),
-                label = "segScale"
+        LiquidSelector(
+            count = options.size,
+            selected = selectedIndex,
+            onSelect = onSelect,
+            modifier = Modifier.fillMaxWidth().height(44.dp),
+            inset = 0.dp,
+            gap = 4.dp,
+            stretch = 0.18f
+        ) { index, onPill ->
+            Text(
+                text = options[index],
+                color = if (onPill) mono.label else mono.secondary,
+                fontSize = 14.sp,
+                fontWeight = if (onPill) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1
             )
-            val pieceAlpha by animateFloatAsState(
-                targetValue = if (selected) 1f else 0f,
-                animationSpec = tween(180),
-                label = "segPiece"
-            )
-            val fg by animateColorAsState(
-                targetValue = if (selected) mono.label else mono.secondary,
-                animationSpec = tween(180),
-                label = "segFg"
-            )
-            val shape = RoundedCornerShape(999.dp)
-            val pieceBrush = if (mono.isDark) {
-                Brush.verticalGradient(
-                    listOf(Color.White.copy(alpha = 0.24f), Color.White.copy(alpha = 0.07f))
-                )
-            } else {
-                Brush.verticalGradient(listOf(Color.White, Color(0xFFF4F4F8)))
-            }
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(44.dp)
-                    .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                    }
-                    .clip(shape)
-                    .background(pieceBrush, alpha = pieceAlpha)
-                    .then(
-                        if (pieceAlpha > 0.01f) Modifier.border(
-                            1.dp,
-                            if (mono.isDark) Color.White.copy(alpha = 0.22f * pieceAlpha) else Color.Black.copy(alpha = 0.07f * pieceAlpha),
-                            shape
-                        ) else Modifier
-                    )
-                    .clickable(interactionSource = interaction, indication = null) { onSelect(index) },
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = label,
-                    color = fg,
-                    fontSize = 14.sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                )
-            }
         }
     }
 }

@@ -1,5 +1,8 @@
 package com.battery.tracker.ui
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
@@ -8,6 +11,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -357,6 +362,18 @@ fun DailyBarChart(
         return
     }
 
+    // 入场动效：首次出现 / 数据变化时柱子从基线「长」上来，不做逐柱延迟以免整卡发抖
+    val reduceMotion = LocalReduceMotion.current
+    val grow = remember { Animatable(if (reduceMotion) 1f else 0f) }
+    LaunchedEffect(bars.map { it.first to it.second }) {
+        if (reduceMotion) {
+            grow.snapTo(1f)
+        } else {
+            grow.snapTo(0f)
+            grow.animateTo(1f, tween(durationMillis = 520, easing = FastOutSlowInEasing))
+        }
+    }
+
     val rawMax = bars.maxOf { it.second }
     // 百分比按 10% 一格；mAh 按 500 一格，峰值高时自动翻倍
     val baseStep = if (unit == "%") 10f else 500f
@@ -391,7 +408,7 @@ fun DailyBarChart(
         val slot = plotW / bars.size.coerceAtLeast(1)
         val barW = slot * 0.5f
         bars.forEachIndexed { i, (label, value) ->
-            val h = plotH * (value / axisMax).coerceIn(0f, 1f)
+            val h = plotH * (value / axisMax).coerceIn(0f, 1f) * grow.value
             val left = padLeft + slot * i + (slot - barW) / 2f
             if (h > 0f) {
                 drawRoundRect(

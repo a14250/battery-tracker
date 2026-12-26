@@ -1,6 +1,14 @@
 package com.battery.tracker.ui
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateIntAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -121,6 +129,7 @@ fun RecordsScreen(dao: BatteryDao, onNavigate: (Page) -> Unit) {
     val deviceId = selectedId
 
     var tab by remember { mutableIntStateOf(0) }
+    val reduceMotion = LocalReduceMotion.current
 
     if (devices.isEmpty()) {
         LiquidBackground {
@@ -317,9 +326,21 @@ fun RecordsScreen(dao: BatteryDao, onNavigate: (Page) -> Unit) {
                 // 之前直接把「多张卡片」的同级元素塞进去，它们会被全部摆在同一坐标上互相盖住
                 // （概览卡、今日曲线被后来的卡片挡住，卡片边缘还露在外面）。
                 // 现在统一收进一个 Column，由它负责纵向排列。
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    when (tab) {
-                        0 -> OverviewTab(
+                AnimatedContent(
+                    targetState = tab,
+                    transitionSpec = {
+                        if (reduceMotion) {
+                            fadeIn(tween(140)) togetherWith fadeOut(tween(120))
+                        } else {
+                            (fadeIn(tween(220)) + slideInVertically(tween(280)) { it / 26 })
+                                .togetherWith(fadeOut(tween(110)))
+                        }.using(null)
+                    },
+                    label = "recordTab"
+                ) { current ->
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        when (current) {
+                            0 -> OverviewTab(
                             device = device,
                             battery = battery,
                             summary = summary,
@@ -373,14 +394,15 @@ fun RecordsScreen(dao: BatteryDao, onNavigate: (Page) -> Unit) {
                             now = now
                         )
 
-                        else -> CalibrationTab(
-                            device = device,
-                            battery = battery,
-                            calib = calib,
-                            checked = calibChecked,
-                            calibratedFullMah = calibratedFullMah,
-                            isPhone = isPhone
-                        )
+                            else -> CalibrationTab(
+                                device = device,
+                                battery = battery,
+                                calib = calib,
+                                checked = calibChecked,
+                                calibratedFullMah = calibratedFullMah,
+                                isPhone = isPhone
+                            )
+                        }
                     }
                 }
             }
@@ -470,8 +492,13 @@ private fun OverviewTab(
                 )
                 Spacer(Modifier.height(4.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    val shownPercent by animateIntAsState(
+                        targetValue = currentPercent ?: 0,
+                        animationSpec = if (LocalReduceMotion.current) snap() else tween(durationMillis = 420),
+                        label = "recPercent"
+                    )
                     Text(
-                        text = currentPercent?.let { "$it%" } ?: "--",
+                        text = currentPercent?.let { "$shownPercent%" } ?: "--",
                         color = GlassText,
                         fontSize = 34.sp,
                         fontWeight = FontWeight.Bold,

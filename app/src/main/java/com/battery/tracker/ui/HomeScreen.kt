@@ -1,5 +1,10 @@
 package com.battery.tracker.ui
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateIntAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.activity.compose.BackHandler
@@ -271,6 +276,19 @@ private fun BatteryOverviewCard(battery: DeviceBattery, rate: Double?, now: Long
     val leftHours = hoursUntil(rate, battery.percent, BATTERY_TARGET)
     val nextCharge = predictNextChargeTime(now, rate, battery.percent, BATTERY_TARGET)
 
+    // 数值不硬跳：电量变化时数字滚动到新值，进度条用低刚度弹簧弹过去
+    val reduceMotion = LocalReduceMotion.current
+    val shownPercent by animateIntAsState(
+        targetValue = battery.percent,
+        animationSpec = if (reduceMotion) snap() else tween(durationMillis = 420),
+        label = "percent"
+    )
+    val shownFraction by animateFloatAsState(
+        targetValue = (battery.percent / 100f).coerceIn(0f, 1f),
+        animationSpec = if (reduceMotion) snap() else spring(dampingRatio = 0.9f, stiffness = 120f),
+        label = "fraction"
+    )
+
     GlassCard(
         modifier = Modifier.fillMaxWidth(),
         tint = if (battery.available) batteryColor(battery.percent) else Color.Unspecified
@@ -281,7 +299,7 @@ private fun BatteryOverviewCard(battery: DeviceBattery, rate: Double?, now: Long
                 Spacer(Modifier.height(4.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = if (battery.available) "${battery.percent}%" else "--",
+                        text = if (battery.available) "${shownPercent}%" else "--",
                         color = if (battery.available) batteryColor(battery.percent) else GlassText,
                         style = TitleStyle.copy(fontSize = 32.sp, letterSpacing = (-0.8).sp)
                     )
@@ -304,7 +322,13 @@ private fun BatteryOverviewCard(battery: DeviceBattery, rate: Double?, now: Long
                             )
                             .padding(horizontal = 10.dp, vertical = 4.dp)
                     ) {
-                        Text(statusText, color = GlassText, fontSize = 11.sp)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (battery.charging) {
+                                LiveDot(color = AccentMint, size = 5.dp)
+                                Spacer(Modifier.width(4.dp))
+                            }
+                            Text(statusText, color = GlassText, fontSize = 11.sp)
+                        }
                     }
                     Spacer(Modifier.width(8.dp))
                     val sensor = buildString {
@@ -336,7 +360,7 @@ private fun BatteryOverviewCard(battery: DeviceBattery, rate: Double?, now: Long
             ) {
                 Box(
                     Modifier
-                        .fillMaxWidth((battery.percent / 100f).coerceIn(0f, 1f))
+                        .fillMaxWidth(shownFraction)
                         .height(6.dp)
                         .clip(RoundedCornerShape(999.dp))
                         .background(batteryColor(battery.percent))

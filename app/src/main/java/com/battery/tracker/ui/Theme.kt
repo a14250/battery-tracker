@@ -149,6 +149,20 @@ val LocalMono = staticCompositionLocalOf { DarkPalette }
  */
 val LocalReduceTransparency = staticCompositionLocalOf { false }
 
+/**
+ * 「减少动态效果」：系统把动画时长缩放设为 0（开发者选项 / 无障碍里关掉动画）时为 true。
+ * 打开后所有位移改用淡入淡出、弹簧改成 snap、呼吸点与拉伸全部停用；
+ * 页面结构不变，功能一样能用。
+ */
+val LocalReduceMotion = staticCompositionLocalOf { false }
+
+private fun isReduceMotion(context: Context): Boolean = runCatching {
+    android.provider.Settings.Global.getFloat(
+        context.contentResolver,
+        android.provider.Settings.Global.ANIMATOR_DURATION_SCALE
+    ) == 0f
+}.getOrDefault(false)
+
 private fun isPowerSave(context: Context): Boolean = runCatching {
     (context.getSystemService(Context.POWER_SERVICE) as PowerManager).isPowerSaveMode
 }.getOrDefault(false)
@@ -317,6 +331,7 @@ fun AppTheme(content: @Composable () -> Unit) {
     val context = LocalContext.current
     // 省电模式 / 系统关闭动画（ANIMATOR_DURATION_SCALE == 0）都视为「少用效果」
     val reduceTransparency = remember { isPowerSave(context) }
+    val reduceMotion = remember { isReduceMotion(context) }
 
     // colorScheme 只按明暗构建一次，避免每次重组都重建 Material 的默认样式表
     val scheme = remember(dark) {
@@ -354,7 +369,8 @@ fun AppTheme(content: @Composable () -> Unit) {
     // 不做整屏淡入淡出：深色切换会重建 Activity，过渡交给窗口层做（见 MainActivity）
     CompositionLocalProvider(
         LocalMono provides p,
-        LocalReduceTransparency provides reduceTransparency
+        LocalReduceTransparency provides reduceTransparency,
+        LocalReduceMotion provides reduceMotion
     ) {
         MaterialTheme(colorScheme = scheme, content = content)
     }

@@ -30,7 +30,7 @@
 | 系统版本 | 12（API 31）及以上 |
 | 架构 | arm64-v8a / armeabi-v7a / x86_64（无 native 代码，纯 Kotlin） |
 | 实测机型 | 小米 17 Pro Max（2509FPN0BC，Android 17）、小米 S1 Pro（手表，手动补录） |
-| 当前版本 | 1.47（versionCode 56） |
+| 当前版本 | 1.48（versionCode 57） |
 
 ## 安装
 
